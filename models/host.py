@@ -173,6 +173,13 @@ class Host:
     is how bulk actions behaved then.
     """
 
+    group: str = ""
+    """Name of the sidebar group this host is filed under; empty for none.
+
+    Persisted. The groups' order and collapsed state live with the window
+    state — see :mod:`models.groups`.
+    """
+
     stacks: list[DockerStack] = field(default_factory=list)
 
     pending_updates: int = UPDATES_UNKNOWN
@@ -207,6 +214,7 @@ class Host:
         """
         host = _build(cls, data)
         host.include_in_bulk = bool(host.include_in_bulk)
+        host.group = host.group if isinstance(host.group, str) else ""
         host.stacks = _load_stacks(data.get("stacks"))
         return host
 

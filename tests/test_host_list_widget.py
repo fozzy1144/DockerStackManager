@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 from gui import theme
 from gui.host_list import HostList
+from models.groups import Group
 from models.host import Host
 
 _root = None
@@ -58,9 +59,14 @@ def _at(x: int, y: int, **extra) -> SimpleNamespace:
 
 class HostListCase(unittest.TestCase):
     COUNT = 3
+    HEIGHT = 360
+    GROUPS: tuple[str, ...] = ()
+    """Group names; host ``i`` is filed under ``FILED[i]`` when that is set."""
+    FILED: tuple[str, ...] = ()
 
     def setUp(self):
-        self.calls: list[tuple[str, Host]] = []
+        _root.geometry(f"280x{self.HEIGHT}-4000-4000")
+        self.calls: list[tuple] = []
 
         def record(kind):
             return lambda host: self.calls.append((kind, host))
@@ -72,10 +78,16 @@ class HostListCase(unittest.TestCase):
             on_remove=record("remove"),
             on_toggle=record("toggle"),
             on_activate=record("activate"),
+            on_move_host=lambda *move: self.calls.append(("move", *move)),
+            on_move_group=lambda *move: self.calls.append(("move group", *move)),
+            on_group=lambda *action: self.calls.append(("group", *action)),
         )
         self.list.pack(fill="both", expand=True)
         self.hosts = _hosts(self.COUNT)
-        self.list.set_hosts(self.hosts)
+        for host, name in zip(self.hosts, self.FILED):
+            host.group = name
+        self.groups = [Group(name) for name in self.GROUPS]
+        self.list.set_hosts(self.hosts, self.groups)
         _root.update()
 
     def tearDown(self):
@@ -99,6 +111,20 @@ class HostListCase(unittest.TestCase):
         point = _at(*self.middle(index, part))
         self.list._on_press(point)
         self.list._on_release(point)
+
+    def header(self, name: str):
+        return next(h for h in self.list._headers if h.group.name == name)
+
+    def on_header(self, name: str) -> tuple[int, int]:
+        """A window point in the middle of a group's header."""
+        header = self.header(name)
+        return self.list._px(60), (header.top + header.bottom) // 2 - self.list._origin
+
+    def drag(self, start: tuple[int, int], end: tuple[int, int]) -> None:
+        self.list._on_press(_at(*start))
+        self.list._on_motion(_at(start[0], start[1] + self.list._px(10)))
+        self.list._on_motion(_at(*end))
+        self.list._on_release(_at(*end))
 
 
 class TestDrawing(HostListCase):
@@ -143,9 +169,17 @@ class TestPointer(HostListCase):
     def test_below_the_last_card_is_nothing(self):
         self.assertEqual(self.list._locate(40, self.card(-1).bottom + 5), (None, ""))
 
-    def test_pressing_a_card_selects_it(self):
+    def test_clicking_a_card_selects_it(self):
+        # On release: the press might have been the start of a drag.
         self.list._on_press(_at(*self.middle(2)))
+        self.assertEqual(self.calls, [])
+        self.list._on_release(_at(*self.middle(2)))
         self.assertEqual(self.calls, [("select", self.hosts[2])])
+
+    def test_releasing_on_another_card_selects_nothing(self):
+        self.list._on_press(_at(*self.middle(2)))
+        self.list._on_release(_at(*self.middle(0)))
+        self.assertEqual(self.calls, [])
 
     def test_double_clicking_a_card_activates_it(self):
         self.list._on_press(_at(*self.middle(2)), double=True)
@@ -248,6 +282,147 @@ class TestScrolling(HostListCase):
         self.list._on_release(_at(x, self.list.winfo_height() - 5))
         self.assertFalse(self.list._dragging)
         _settle(0.2)
+
+
+class TestGroups(HostListCase):
+    COUNT = 5
+    HEIGHT = 700  # Everything in view, so no drag has to scroll to its target.
+    GROUPS = ("Prod", "Lab", "Empty")
+    FILED = ("", "", "Prod", "Prod", "Lab")
+
+    def test_sections_are_drawn_in_order_under_their_headers(self):
+        self.assertEqual([h.group.name for h in self.list._headers], list(self.GROUPS))
+        self.assertEqual([card.host for card in self.list._cards], self.hosts)
+        prod, lab = self.header("Prod"), self.header("Lab")
+        self.assertLess(self.card(1).bottom, prod.top)
+        self.assertLess(prod.bottom, self.card(2).top)
+        self.assertLess(self.card(3).bottom, lab.top)
+
+    def test_a_host_of_an_unknown_group_is_shown_ungrouped(self):
+        self.hosts[4].group = "Nowhere"
+        self.list.refresh()
+        self.assertLess(self.list._by_host[id(self.hosts[4])].bottom, self.header("Prod").top)
+
+    def test_clicking_a_header_collapses_and_expands_its_group(self):
+        point = _at(*self.on_header("Prod"))
+        self.list._on_press(point)
+        self.list._on_release(point)
+        self.assertTrue(self.groups[0].collapsed)
+        self.assertEqual(self.calls, [("group", "toggled", "Prod", None)])
+        self.assertEqual([card.host for card in self.list._cards],
+                         self.hosts[:2] + self.hosts[4:])
+        point = _at(*self.on_header("Prod"))
+        self.list._on_press(point)
+        self.list._on_release(point)
+        self.assertFalse(self.groups[0].collapsed)
+        self.assertEqual(len(self.list._cards), 5)
+
+    def test_a_header_is_not_a_card(self):
+        self.assertEqual(self.list._locate(*self.on_header("Lab")), (None, ""))
+        self.assertIs(self.list._header_at(*self.on_header("Lab")).group, self.groups[1])
+        self.list._on_motion(_at(*self.on_header("Lab")))
+        self.assertIs(self.list._hover_header, self.header("Lab"))
+        self.list._on_leave(None)
+        self.assertIsNone(self.list._hover_header)
+
+
+class TestDragging(HostListCase):
+    COUNT = 5
+    HEIGHT = 700
+    GROUPS = ("Prod", "Lab", "Empty")
+    FILED = ("", "", "Prod", "Prod", "Lab")
+
+    def test_a_small_wobble_is_still_a_click(self):
+        x, y = self.middle(0)
+        self.list._on_press(_at(x, y))
+        self.list._on_motion(_at(x + 2, y + 2))
+        self.assertIsNone(self.list._reorder)
+        self.list._on_release(_at(x + 2, y + 2))
+        self.assertEqual(self.calls, [("select", self.hosts[0])])
+
+    def test_dragging_a_host_does_not_select_it(self):
+        self.drag(self.middle(0), self.on_header("Lab"))
+        self.assertEqual([call[0] for call in self.calls], ["move"])
+
+    def test_onto_a_header_joins_that_group(self):
+        self.drag(self.middle(0), self.on_header("Lab"))
+        self.assertEqual(self.calls, [("move", self.hosts[0], "Lab", None)])
+
+    def test_onto_a_collapsed_or_empty_group(self):
+        self.groups[0].collapsed = True
+        self.list.refresh()
+        self.drag(self.middle(0), self.on_header("Prod"))
+        x, y = self.on_header("Empty")
+        self.drag(self.middle(0), (x, y + self.list._px(24)))  # On its "drag here" row.
+        self.assertEqual(self.calls, [("move", self.hosts[0], "Prod", None),
+                                      ("move", self.hosts[0], "Empty", None)])
+
+    def test_onto_the_top_half_of_a_card_goes_ahead_of_it(self):
+        x, y = self.middle(3)
+        self.drag(self.middle(0), (x, self.card(3).top - self.list._origin + 3))
+        self.assertEqual(self.calls, [("move", self.hosts[0], "Prod", self.hosts[3])])
+
+    def test_below_a_sections_last_card_goes_to_its_end(self):
+        x, _y = self.middle(1)
+        self.drag(self.middle(4), (x, self.card(1).bottom - self.list._origin + 2))
+        self.assertEqual(self.calls, [("move", self.hosts[4], "", None)])
+
+    def test_the_top_of_the_first_header_leaves_every_group(self):
+        for host in self.hosts[:2]:
+            host.group = "Lab"
+        self.list.refresh()
+        self.assertEqual(self.header("Prod").top, 0)
+        self.assertIs(self.card(0).host, self.hosts[2])  # Prod's first, now on top.
+        self.drag(self.middle(0), (self.list._px(60), 2))
+        self.assertEqual(self.calls, [("move", self.hosts[2], "", None)])
+
+    def test_a_marker_and_a_label_show_where_it_will_land(self):
+        self.list._on_press(_at(*self.middle(0)))
+        self.list._on_motion(_at(*self.on_header("Lab")))
+        self.assertEqual(self.list._reorder, ("host", self.hosts[0]))
+        self.assertIs(self.list._drop[-1], self.header("Lab"))
+        shown = [self.list.type(item) for item in self.list.find_withtag("drop")]
+        self.assertEqual(shown, ["image", "image", "text"])
+        self.list.refresh()  # As an update check reporting in mid-drag would.
+        self.assertTrue(self.list.find_withtag("drop"))
+        self.list._on_release(_at(*self.on_header("Lab")))
+        self.assertEqual(self.list.find_withtag("drop"), ())
+
+    def test_escape_abandons_a_drag(self):
+        self.list._on_press(_at(*self.middle(0)))
+        self.list._on_motion(_at(*self.on_header("Lab")))
+        self.list._finish_reorder(commit=False)
+        self.list._on_release(_at(*self.on_header("Lab")))
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.list.find_withtag("drop"), ())
+
+    def test_a_group_is_dragged_by_its_header(self):
+        x, y = self.on_header("Lab")
+        self.drag((x, y), (x, self.header("Prod").top - self.list._origin + 2))
+        self.assertEqual(self.calls, [("move group", "Lab", "Prod")])
+
+    def test_a_group_dropped_below_the_rest_goes_last(self):
+        x, y = self.on_header("Prod")
+        self.drag((x, y), (x, self.list._content - self.list._origin - 2))
+        self.assertEqual(self.calls, [("move group", "Prod", None)])
+
+    def test_nothing_can_be_dragged_during_a_fleet_wide_run(self):
+        self.list.mark(self.hosts[1], theme.host_color(1), working=True)
+        self.drag(self.middle(0), self.on_header("Lab"))
+        self.assertEqual(self.calls, [])
+        self.list.clear_marks()
+
+    def test_a_list_built_without_move_handlers_cannot_be_dragged(self):
+        plain = HostList(_root, on_select=lambda h: self.calls.append(("select", h)),
+                         on_edit=lambda h: None, on_remove=lambda h: None)
+        try:
+            plain.pack(fill="both", expand=True)
+            plain.set_hosts(self.hosts)
+            _root.update()
+            self.assertFalse(plain._may_reorder("host"))
+            self.assertFalse(plain._may_reorder("group"))
+        finally:
+            plain.destroy()
 
 
 if __name__ == "__main__":

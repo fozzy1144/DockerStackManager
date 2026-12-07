@@ -9,6 +9,7 @@ A desktop GUI for managing and updating Linux hosts and Docker Compose stacks ov
 ## Features
 
 - **Multi-host management** — add as many Linux hosts as you need; switch between them with one click, or double-click to connect
+- **Device groups** — file hosts under named, collapsible groups and drag hosts and groups into the order you want
 - **Import from your SSH config** — pulls in the same hosts VS Code Remote-SSH uses, including key paths, so a machine you already reach from the editor is one click from being managed here
 - **Secure credentials** — passwords stored in the OS credential manager (Windows Credential Manager); never written to disk in plaintext
 - **SSH key support** — connect with a private key file instead of (or alongside) a password
@@ -104,6 +105,8 @@ Attaching a key does not disable password authentication: both are offered, so a
 
 Or skip straight to **Check for updates** / **Update all hosts** in the sidebar to work across every host at once. The switch on each host card decides whether it takes part — turn one off to leave, say, a production box out of a blanket upgrade. The choice is saved, and the sidebar shows how many hosts are included.
 
+To organise the sidebar, click the folder button beside **Hosts** (or right-click the list) to create a group, then drag hosts onto it. Drag a host between two others to reorder it, onto a group's header to file it there, or to the very top of the list to take it out of its group; drag a group by its header to move it with everything in it. Click a header to collapse or expand the group, and right-click it to rename or delete it — deleting a group keeps its hosts, ungrouped. **Move to group** in a host's right-click menu does the same without dragging, and `Esc` abandons a drag. The order of the sidebar is also the order fleet-wide runs work through.
+
 Press `Ctrl+K` (or click the search field) for the command palette: type part of a host, stack or action — `upd med`, `clean` — and press Enter.
 
 Shortcuts: `Ctrl+K` command palette, `Ctrl+N` add host, `Ctrl+I` import, `F5` scan stacks, `Ctrl+L` clear the activity log. Right-click a host to connect, edit, remove, or leave it out of fleet-wide updates. The activity log's **All / Issues / Errors** filter hides routine lines without discarding them; a saved log always contains everything.
@@ -170,9 +173,9 @@ A failed pull deliberately aborts before `up`, because recreating containers aga
 | --- | --- |
 | Passwords and key passphrases | OS credential manager, under the service `DockerStackManager` |
 | SSH host aliases and key paths | Read from `~/.ssh/config` on import; never written to |
-| Hosts, ports, key paths, discovered stacks | `~/.docker_stack_manager/hosts.json` |
+| Hosts, ports, key paths, each host's group, discovered stacks | `~/.docker_stack_manager/hosts.json` |
 | Accepted SSH host keys | `~/.docker_stack_manager/known_hosts` |
-| Window size, position, last selected host | `~/.docker_stack_manager/ui.json` (safe to delete) |
+| Window size, position, last selected host, the groups' order and which are collapsed | `~/.docker_stack_manager/ui.json` (safe to delete — groups are rebuilt from the hosts, in a default order) |
 
 No credentials are ever written to `hosts.json` or to the project directory. The config file is written atomically — an interrupted save leaves the previous version intact rather than a truncated file — and a single malformed record is skipped at startup instead of stopping the app.
 
@@ -229,7 +232,8 @@ DockerStackManager/
 ├── pyproject.toml           # Package metadata and dependency bounds
 ├── docker-stack-manager.spec  # PyInstaller build for the Windows executable
 ├── models/
-│   └── host.py              # Host, DockerStack, Container
+│   ├── host.py              # Host, DockerStack, Container
+│   └── groups.py            # Device groups: ordering, moving, renaming
 ├── core/
 │   ├── distro.py            # Per-distro package-manager commands and badge colours
 │   ├── credentials.py       # Keyring secrets + atomic/deferred config persistence

@@ -10,6 +10,11 @@ Here the whole list is canvas items instead. A canvas composes its items off
 screen and puts the finished frame up in one copy, so scrolling, hover fades and
 the switch animation cannot tear whatever the list is doing. The cost is that
 hit-testing, hover and the scrollbar are done by hand below.
+
+Hosts can be filed under groups: ungrouped hosts come first, then each group
+under a header that collapses it. A host is dragged to another place or group,
+and a header to another place among the groups; the list only reports where the
+thing was dropped, and the owner (see :mod:`models.groups`) does the moving.
 """
 
 import math
@@ -21,11 +26,19 @@ from typing import Callable, Optional
 
 from core import distro
 from gui import theme
+from models.groups import Group
 from models.host import UPDATES_FAILED, UPDATES_UNKNOWN, Host
 
 HostAction = Callable[[Host], None]
+MoveHost = Callable[[Host, str, Optional[Host]], None]
+"""(host, group name or "" for none, the host it goes ahead of or None for last)"""
+MoveGroup = Callable[[str, Optional[str]], None]
+"""(group name, the group it goes ahead of or None for last)"""
+GroupAction = Callable[[str, str, Optional[Host]], None]
+"""(``new`` | ``rename`` | ``delete`` | ``toggled``, group name, host to file under a new group)"""
 
 _HOVER = theme.tint(theme.SURFACE_3, 0.6, theme.SIDEBAR)
+_GHOST = theme.tint(theme.ACCENT, 0.30, theme.SURFACE_3)
 _REMOVE_HOVER = theme.tint(theme.DANGER, 0.25, theme.SURFACE_2)
 
 # Layout, in the same logical pixels CustomTkinter uses; scaled when drawn.
@@ -43,6 +56,13 @@ _THUMB = 4
 _THUMB_MIN = 32
 _FADE = 18
 """Depth of the soft edge where cards scroll out of view."""
+_HEADER = 28
+_HEADER_GAP = 6
+"""Extra space above a group header, setting it off from what came before."""
+_DRAG_SLOP = 6
+"""How far a press must travel before it is a drag rather than a click."""
+_EDGE = 30
+"""Depth of the strip at each end that scrolls the list while dragging."""
 
 _WHEEL_PX = 60
 """Distance one wheel notch travels."""
@@ -97,6 +117,28 @@ class _Card:
     """part -> its clickable rectangle, in canvas coordinates"""
 
 
+@dataclass(slots=True)
+class _Header:
+    """One drawn group header."""
+
+    group: Group
+    top: int
+    bottom: int
+    right: int
+    background: int = 0
+    """Hover wash behind the header, hidden until the pointer is over it."""
+
+
+@dataclass(slots=True)
+class _Section:
+    """A run of the list: the ungrouped hosts (no header), or one group."""
+
+    name: str
+    header: Optional[_Header]
+    cards: list[_Card]
+    bottom: int = 0
+
+
 class HostList(tk.Canvas):
     """Scrollable host cards.
 
@@ -114,6 +156,9 @@ class HostList(tk.Canvas):
         on_remove: HostAction,
         on_toggle: Optional[HostAction] = None,
         on_activate: Optional[HostAction] = None,
+        on_move_host: Optional[MoveHost] = None,
+        on_move_group: Optional[MoveGroup] = None,
+        on_group: Optional[GroupAction] = None,
     ):
         super().__init__(parent, bg=theme.SIDEBAR, highlightthickness=0, bd=0,
                          width=1, height=1, yscrollincrement=1, takefocus=0)
@@ -122,8 +167,14 @@ class HostList(tk.Canvas):
         self._on_remove = on_remove
         self._on_toggle = on_toggle
         self._on_activate = on_activate
+        self._on_move_host = on_move_host
+        self._on_move_group = on_move_group
+        self._on_group = on_group
 
         self._hosts: list[Host] = []
+        self._groups: list[Group] = []
+        self._headers: list[_Header] = []
+        self._sections: list[_Section] = []
         self._active: Optional[Host] = None
         self._connected: Optional[Host] = None
         self._marks: dict[int, tuple[str, bool]] = {}
@@ -147,6 +198,15 @@ class HostList(tk.Canvas):
         self._pointer: Optional[tuple[int, int]] = None
         self._hover: tuple[Optional[_Card], str] = (None, "")
         self._pressed: Optional[tuple[Host, str]] = None
+        self._press: Optional[tuple[str, object, int, int]] = None
+        """A press on a card or header that is a click until it travels: what
+        was pressed (``host`` or ``group``), the host or group name, and where."""
+        self._reorder: Optional[tuple[str, object]] = None
+        """What is being dragged to a new place, while a drag is under way."""
+        self._drop: Optional[tuple] = None
+        self._edge_job: Optional[str] = None
+        self._reorder_ended = 0.0
+        self._hover_header: Optional[_Header] = None
         self._dragging = False
         self._drag_grab = 0.0
 
@@ -170,12 +230,19 @@ class HostList(tk.Canvas):
         self.bind("<ButtonRelease-1>", self._on_release)
         self.bind("<Button-3>", self._on_menu)
         self.bind("<MouseWheel>", self._on_wheel)
+        self.bind("<Escape>", lambda _event: self._finish_reorder(commit=False))
 
     # ── Public API ──────────────────────────────────────────────────────────
 
-    def set_hosts(self, hosts: list[Host]) -> None:
-        """Replace the list. Call when a host is added, removed, or edited."""
+    def set_hosts(self, hosts: list[Host], groups: Optional[list[Group]] = None) -> None:
+        """Replace the list. Call when a host is added, removed, edited or moved.
+
+        ``groups`` are the sections to draw, in order; a host whose ``group``
+        is not among them is shown with the ungrouped ones.
+        """
+        self._finish_reorder(commit=False)
         self._hosts = list(hosts)
+        self._groups = list(groups or [])
         alive = {id(host) for host in self._hosts}
         self._states = {key: state for key, state in self._states.items() if key in alive}
         self._redraw()
@@ -221,7 +288,9 @@ class HostList(tk.Canvas):
         self._tip.hide()
         self.delete("all")
         self._cards, self._tops, self._by_host = [], [], {}
+        self._headers, self._sections = [], []
         self._hover = (None, "")
+        self._hover_header = None
         self._thumb, self._fades = 0, (0, 0)
         width = self.winfo_width()
         if width <= 1:
@@ -229,14 +298,34 @@ class HostList(tk.Canvas):
         self._scale = theme.widget_scale(self)
         self._drawn_for = (width, self._scale)
 
-        y = 0
-        for host in self._hosts:
-            card = self._draw_card(host, y, width)
-            self._cards.append(card)
-            self._tops.append(card.top)
-            self._by_host[id(host)] = card
-            y = card.bottom + self._px(_GAP)
-        if not self._hosts:
+        def cards(hosts: list[Host], y: int) -> tuple[list[_Card], int]:
+            drawn = []
+            for host in hosts:
+                card = self._draw_card(host, y, width)
+                drawn.append(card)
+                self._cards.append(card)
+                self._tops.append(card.top)
+                self._by_host[id(host)] = card
+                y = card.bottom + self._px(_GAP)
+            return drawn, y
+
+        named = {group.name for group in self._groups}
+        loose, y = cards([host for host in self._hosts if host.group not in named], 0)
+        self._sections.append(_Section("", None, loose, y))
+        for group in self._groups:
+            members = [host for host in self._hosts if host.group == group.name]
+            if y:
+                y += self._px(_HEADER_GAP)
+            header = self._draw_header(group, len(members), y, width)
+            self._headers.append(header)
+            y = header.bottom + self._px(_GAP)
+            drawn: list[_Card] = []
+            if not group.collapsed:
+                drawn, y = cards(members, y)
+                if not members:
+                    y = self._draw_group_hint(y)
+            self._sections.append(_Section(group.name, header, drawn, y))
+        if not self._hosts and not self._groups:
             y = self._draw_empty_hint(width)
         self._content = y
 
@@ -255,6 +344,8 @@ class HostList(tk.Canvas):
         self._pulse(reschedule=False)
         if self._pulse_job is None and any(card.halo for card in self._cards):
             self._pulse_job = self.after(_PULSE_MS // (2 * _PULSE_STEPS), self._pulse)
+        if self._reorder is not None:
+            self._reorder_to()  # A refresh mid-drag wiped the drop marker.
 
     def _draw_card(self, host: Host, top: int, width: int) -> _Card:
         px = self._px
@@ -366,6 +457,39 @@ class HostList(tk.Canvas):
             card.boxes[part] = (x, tool_y, x + tool, tool_y + tool)
         return card
 
+    def _draw_header(self, group: Group, count: int, top: int, width: int) -> _Header:
+        """A group's header: chevron, name, and how many hosts it holds."""
+        px = self._px
+        right = width - px(_GUTTER)
+        height = px(_HEADER)
+        middle = top + height // 2
+        header = _Header(group=group, top=top, bottom=top + height, right=right)
+        header.background = self.create_image(
+            0, top, anchor="nw", state="hidden",
+            image=theme.shape_image(self, right, height, px(7), _HOVER),
+        )
+        self.create_text(
+            px(16) + px(_DOT) // 2, middle, font=theme.icon_font(self, 8), fill=theme.TEXT_3,
+            text=theme.icon("collapsed" if group.collapsed else "expanded"),
+        )
+        caption = theme.tk_font(self, "caption")
+        self.create_text(right - px(12), middle, anchor="e", font=caption,
+                         fill=theme.TEXT_3, text=str(count))
+        limit = right - px(12) - caption.measure(str(count)) - px(10) - px(_TEXT_X)
+        self.create_text(
+            px(_TEXT_X), middle, anchor="w", font=theme.tk_font(self, "small_strong"),
+            fill=theme.TEXT_2, text=self._ellipsize(group.name, "small_strong", limit),
+        )
+        return header
+
+    def _draw_group_hint(self, top: int) -> int:
+        """What an open group with no hosts shows. Returns its bottom edge."""
+        height = self._px(theme.line_height("caption")) + self._px(6)
+        self.create_text(self._px(_TEXT_X), top + height // 2, anchor="w",
+                         font=theme.tk_font(self, "caption"), fill=theme.TEXT_3,
+                         text="Drag a host here")
+        return top + height + self._px(_GAP)
+
     def _draw_empty_hint(self, width: int) -> int:
         """What the sidebar shows before any host exists. Returns its bottom edge."""
         px = self._px
@@ -458,15 +582,38 @@ class HostList(tk.Canvas):
                 return card, part
         return card, "body"
 
+    def _header_at(self, x: int, y: int) -> Optional[_Header]:
+        """The group header under a window point, if any."""
+        cy = y + self._origin
+        for header in self._headers:
+            if header.top <= cy < header.bottom and x < header.right:
+                return header
+        return None
+
     def _update_hover(self) -> None:
         """Bring hover state in line with where the pointer is over the content.
 
         Called on pointer motion and also after every scroll step and redraw:
         the content moves under a still pointer just as often as the reverse.
         """
+        self._update_card_hover()
+        idle = not self._dragging and self._reorder is None and self._pointer is not None
+        header = self._header_at(*self._pointer) if idle else None
+        if header is self._hover_header:
+            return
+        if self._hover_header is not None:
+            self.itemconfigure(self._hover_header.background, state="hidden")
+        self._hover_header = header
+        if header is not None:
+            self.itemconfigure(header.background, state="normal")
+            self.configure(cursor="hand2")
+        elif self._hover[1] not in _TIPS and self._reorder is None:
+            self.configure(cursor="")
+
+    def _update_card_hover(self) -> None:
         if self._dragging:
             card, part = None, "thumb"
-        elif self._pointer is None:
+        elif self._pointer is None or self._reorder is not None:
             card, part = None, ""
         else:
             card, part = self._locate(*self._pointer)
@@ -486,7 +633,8 @@ class HostList(tk.Canvas):
         if card is not None and part in card.tools:
             self._paint_tool(card, part, hovered=True)
 
-        self.configure(cursor="hand2" if part in _TIPS else "")
+        if self._reorder is None:
+            self.configure(cursor="hand2" if part in _TIPS else "")
         if card is not None and part in _TIPS:
             box = card.boxes[part]
             self._tip.schedule(_TIPS[part], lambda: (
@@ -537,30 +685,46 @@ class HostList(tk.Canvas):
         self._pointer = (event.x, event.y)
         if self._dragging:
             self._drag_to(event.y)
+        elif self._reorder is not None:
+            self._reorder_to()
+        elif self._press is not None and self._may_reorder(self._press[0]) and max(
+                abs(event.x - self._press[2]), abs(event.y - self._press[3])) > self._px(_DRAG_SLOP):
+            self._start_reorder()
         else:
             self._update_hover()
 
     def _on_leave(self, _event) -> None:
+        if self._reorder is not None:
+            return  # The pointer is grabbed while a button is down; keep tracking.
         self._pointer = None
         self._update_hover()
 
     def _on_press(self, event, double: bool = False) -> None:
         self._tip.hide()
         self._pointer = (event.x, event.y)
-        self._pressed = None
+        self._pressed = self._press = None
+        self._finish_reorder(commit=False)
+        if time.perf_counter() - self._reorder_ended < 0.6:
+            double = False  # A press right after a drag is not half a double-click.
         card, part = self._locate(event.x, event.y)
+        header = self._header_at(event.x, event.y)
         if part == "thumb":
             self._start_drag(event.y)
+        elif header is not None:
+            self._press = ("group", header.group.name, event.x, event.y)
         elif card is None:
             return
         elif part == "body":
-            # Selecting acts on press, like any list. The callbacks redraw the
-            # list, so nothing here may touch ``card`` afterwards.
             host = card.host
             if double and self._on_activate is not None:
+                # The callbacks redraw the list, so nothing here may touch
+                # ``card`` afterwards.
                 self._on_activate(host)
             else:
-                self._on_select(host)
+                # A card is selected on release, not on press: the press may be
+                # the start of a drag, and selecting a host drops the session
+                # with the one before it.
+                self._press = ("host", host, event.x, event.y)
         else:
             # Controls act on release, so a press can be dragged off to cancel.
             self._pressed = (card.host, part)
@@ -570,6 +734,23 @@ class HostList(tk.Canvas):
             self._dragging = False
             self._update_hover()
             self._wake_thumb()
+            return
+        if self._reorder is not None:
+            self._pointer = (event.x, event.y)
+            self._reorder_to()
+            self._finish_reorder(commit=True)
+            return
+        press, self._press = self._press, None
+        if press is not None:
+            kind, what = press[0], press[1]
+            if kind == "host":
+                card, part = self._locate(event.x, event.y)
+                if card is not None and card.host is what and part == "body":
+                    self._on_select(what)
+            else:
+                header = self._header_at(event.x, event.y)
+                if header is not None and header.group.name == what:
+                    self._toggle_group(header.group)
             return
         pressed, self._pressed = self._pressed, None
         if pressed is None:
@@ -591,29 +772,211 @@ class HostList(tk.Canvas):
         if self._on_toggle is not None:
             self._on_toggle(host)
 
+    def _toggle_group(self, group: Group) -> None:
+        group.collapsed = not group.collapsed
+        self._redraw()
+        self._group_action("toggled", group.name)
+
+    def _group_action(self, action: str, name: str = "", host: Optional[Host] = None) -> None:
+        if self._on_group is not None:
+            self._on_group(action, name, host)
+
     def _on_menu(self, event) -> None:
-        card, _part = self._locate(event.x, event.y)
-        if card is None:
+        if self._reorder is not None:
             return
-        host = card.host
+        card, _part = self._locate(event.x, event.y)
+        header = self._header_at(event.x, event.y)
+        if header is not None:
+            items = self._group_menu(header.group)
+        elif card is not None:
+            items = self._host_menu(card.host)
+        elif self._on_group is not None:
+            items = [("New group…", lambda: self._group_action("new"))]
+        else:
+            return
         self._tip.hide()
         if self._menu is not None:
             self._menu.destroy()
-        fleet = "Skip in fleet-wide updates" if host.include_in_bulk else "Include in fleet-wide updates"
-        items = [("Select", lambda: self._on_select(host))]
-        if self._on_activate is not None and host is not self._connected:
-            items.append(("Connect", lambda: self._on_activate(host)))
-        items += [
-            ("Edit…", lambda: self._on_edit(host)),
-            (fleet, lambda: self._toggle(host)),
-            None,
-            ("Remove…", lambda: self._on_remove(host)),
-        ]
         self._menu = _context_menu(self, items)
         try:
             self._menu.tk_popup(event.x_root, event.y_root)
         finally:
             self._menu.grab_release()
+
+    def _host_menu(self, host: Host) -> list:
+        fleet = "Skip in fleet-wide updates" if host.include_in_bulk else "Include in fleet-wide updates"
+        items: list = [("Select", lambda: self._on_select(host))]
+        if self._on_activate is not None and host is not self._connected:
+            items.append(("Connect", lambda: self._on_activate(host)))
+        items += [("Edit…", lambda: self._on_edit(host)), (fleet, lambda: self._toggle(host))]
+        if self._on_move_host is not None and self._on_group is not None:
+            # The same moves as dragging, for anyone who would rather not drag.
+            places: list = []
+            if host.group:
+                places.append(("No group", lambda: self._on_move_host(host, "", None)))
+            places += [
+                (group.name, lambda name=group.name: self._on_move_host(host, name, None))
+                for group in self._groups if group.name != host.group
+            ]
+            if places:
+                places.append(None)
+            places.append(("New group…", lambda: self._group_action("new", "", host)))
+            items.append(("Move to group", places))
+        return items + [None, ("Remove…", lambda: self._on_remove(host))]
+
+    def _group_menu(self, group: Group) -> list:
+        name = group.name
+        items: list = [("Expand" if group.collapsed else "Collapse",
+                        lambda: self._toggle_group(group))]
+        if self._on_group is not None:
+            items += [
+                ("Rename…", lambda: self._group_action("rename", name)),
+                None,
+                ("New group…", lambda: self._group_action("new")),
+                None,
+                ("Delete group…", lambda: self._group_action("delete", name)),
+            ]
+        return items
+
+    # ── Dragging to reorder ─────────────────────────────────────────────────
+    # A press on a card or a header that travels becomes a drag. While it lasts
+    # a marker shows where the thing would land — a line between rows, or a
+    # wash over the group it would join — and a label follows the pointer.
+
+    def _may_reorder(self, kind: str) -> bool:
+        if self._marks:
+            return False  # Mid bulk run the order is in use; leave it alone.
+        if kind == "host":
+            return self._on_move_host is not None and (len(self._hosts) > 1 or bool(self._groups))
+        return self._on_move_group is not None and len(self._groups) > 1
+
+    def _start_reorder(self) -> None:
+        kind, what = self._press[0], self._press[1]
+        self._press = None
+        self._reorder = (kind, what)
+        self._tip.hide()
+        self._scroll_job_cancel()
+        self.configure(cursor="fleur")
+        self.focus_set()  # So Escape reaches us.
+        self._update_hover()
+        self._reorder_to()
+
+    def _reorder_to(self) -> None:
+        """Work out and show where a drop at the pointer would land."""
+        if self._reorder is None or self._pointer is None:
+            return
+        x, y = self._pointer
+        view = self.winfo_height()
+        cy = min(max(y, 0), max(view - 1, 0)) + self._origin
+        kind, what = self._reorder
+        self._drop = (self._host_drop(cy) if kind == "host" else self._group_drop(cy))
+        self._draw_drop(x, cy, what.display_name if kind == "host" else str(what))
+
+        edge = self._px(_EDGE)
+        pull = (y - edge if y < edge else y - (view - edge) if y > view - edge else 0)
+        if pull and self._max_offset() > 0 and self._edge_job is None:
+            self._edge_job = self.after(16, self._edge_scroll)
+
+    def _edge_scroll(self) -> None:
+        """Scroll while a drag is held near an end; faster the nearer the end."""
+        self._edge_job = None
+        if self._reorder is None or self._pointer is None:
+            return
+        y, view, edge = self._pointer[1], self.winfo_height(), self._px(_EDGE)
+        pull = (y - edge if y < edge else y - (view - edge) if y > view - edge else 0)
+        if not pull:
+            return
+        step = max(-edge, min(edge, pull)) / edge * self._px(14)
+        before = self._offset
+        try:
+            self._scroll_to(self._offset + step, animate=False)
+            if self._offset != before:
+                self._reorder_to()
+        except tk.TclError:
+            pass
+
+    def _host_drop(self, cy: int) -> tuple:
+        """Where a host dropped at canvas ``cy`` lands: ``("host", group name,
+        the host it goes ahead of or None, marker)`` — the marker being the
+        ``y`` of the line to draw, or the header of the group it would join."""
+        gap = self._px(_GAP)
+        loose = self._sections[0]
+        for index, section in enumerate(self._sections):
+            # A section runs to the top of the next one's header, so the space
+            # under its last card still means "the end of this section".
+            following = self._sections[index + 1:index + 2]
+            if following and cy >= following[0].header.top:
+                continue
+            header = section.header
+            if header is not None and index == 1 and not loose.cards and (
+                    cy < header.top + (header.bottom - header.top) // 2):
+                # Nothing is ungrouped, so there is no row to aim at: the top
+                # of the first header is the way out of every group.
+                return "host", "", None, max(header.top - gap // 2, 1)
+            if header is not None and (cy < header.bottom or not section.cards):
+                return "host", section.name, None, header
+            for card in section.cards:
+                if cy < (card.top + card.bottom) // 2:
+                    return "host", section.name, card.host, max(card.top - gap // 2, 1)
+            if section.cards:
+                return "host", section.name, None, section.cards[-1].bottom + gap // 2
+            return "host", section.name, None, 1  # No hosts and no groups at all.
+        return "host", "", None, 1
+
+    def _group_drop(self, cy: int) -> tuple:
+        """Where a group dropped at canvas ``cy`` lands: ``("group", the group
+        it goes ahead of or None for last, y of the line to draw)``."""
+        lift = self._px(_HEADER_GAP) // 2
+        for section in self._sections[1:]:
+            top = section.header.top
+            if cy < (top + section.bottom) // 2:
+                return "group", section.name, max(top - lift, 1)
+        return "group", None, self._content - self._px(_GAP) // 2
+
+    def _draw_drop(self, x: int, cy: int, label: str) -> None:
+        self.delete("drop")
+        px = self._px
+        marker = self._drop[-1] if self._drop else None
+        right = self.winfo_width() - px(_GUTTER)
+        if isinstance(marker, _Header):
+            self.create_image(0, marker.top, anchor="nw", tags="drop", image=theme.shape_image(
+                self, marker.right, marker.bottom - marker.top, px(7), theme.ACCENT, alpha=0.28))
+        elif marker is not None:
+            self.create_line(px(8), marker, right - px(8), marker, tags="drop",
+                             fill=theme.ACCENT, width=max(2, px(2)), capstyle="round")
+        # The label rides just below and beside the pointer, clear of the marker.
+        font = theme.tk_font(self, "small_strong")
+        text = self._ellipsize(label, "small_strong", px(150))
+        width, height = font.measure(text) + px(20), px(26)
+        left = max(0, min(x + px(12), right - width))
+        top = cy + px(12)
+        if top + height > self._origin + self.winfo_height():
+            top = cy - px(10) - height  # No room below: ride above instead.
+        self.create_image(left, top, anchor="nw", tags="drop",
+                          image=theme.shape_image(self, width, height, px(8), _GHOST))
+        self.create_text(left + px(10), top + height // 2, anchor="w", tags="drop",
+                         font=font, fill=theme.TEXT, text=text)
+
+    def _finish_reorder(self, *, commit: bool) -> None:
+        """End a drag, moving what was dragged if ``commit`` and it has a target."""
+        if self._reorder is None:
+            return
+        (kind, what), drop = self._reorder, self._drop
+        self._reorder = self._drop = None
+        self._reorder_ended = time.perf_counter()
+        if self._edge_job is not None:
+            self.after_cancel(self._edge_job)
+            self._edge_job = None
+        self.delete("drop")
+        self.configure(cursor="")
+        self._update_hover()
+        if not commit or drop is None:
+            return
+        # The callbacks redraw the list.
+        if kind == "host":
+            self._on_move_host(what, drop[1], drop[2])
+        else:
+            self._on_move_group(what, drop[1])
 
     # ── Scrolling ───────────────────────────────────────────────────────────
 
@@ -829,13 +1192,15 @@ class HostList(tk.Canvas):
 
     def destroy(self) -> None:
         self._tip.hide()
-        for job in (self._animation_job, self._scroll_job, self._thumb_job, self._pulse_job):
+        for job in (self._animation_job, self._scroll_job, self._thumb_job, self._pulse_job,
+                    self._edge_job):
             if job is not None:
                 try:
                     self.after_cancel(job)
                 except tk.TclError:
                     pass
         self._animation_job = self._scroll_job = self._thumb_job = self._pulse_job = None
+        self._edge_job = None
         self._animations.clear()
         super().destroy()
 
@@ -849,6 +1214,8 @@ def _context_menu(parent, items) -> tk.Menu:
     for item in items:
         if item is None:
             menu.add_separator()
+        elif isinstance(item[1], list):
+            menu.add_cascade(label=item[0], menu=_context_menu(menu, item[1]))
         else:
             label, command = item
             menu.add_command(label=label, command=command)

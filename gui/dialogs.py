@@ -12,7 +12,7 @@ slides into the corner of the window instead of demanding a click.
 """
 
 import tkinter as tk
-from typing import Optional
+from typing import Callable, Optional
 
 import customtkinter as ctk
 
@@ -148,6 +148,97 @@ class _Dialog(ctk.CTkToplevel):
 
 def _show(parent, title, message, **kwargs) -> bool:
     dialog = _Dialog(parent, title, message, **kwargs)
+    try:
+        dialog.wait_window()
+    except tk.TclError:
+        pass
+    return dialog.result
+
+
+class _Prompt(ctk.CTkToplevel):
+    """A modal one-line question. ``result`` is the answer, or ``None`` if cancelled."""
+
+    def __init__(self, parent, title: str, message: str, *, initial: str, confirm: str,
+                 placeholder: str, validate: Optional[Callable[[str], str]]):
+        owner = parent.winfo_toplevel() if parent is not None else None
+        super().__init__(owner)
+        self.result: Optional[str] = None
+        self._validate = validate
+        self.title(title)
+        self.resizable(False, False)
+        theme.style_window(self)
+        if owner is not None:
+            self.transient(owner)
+
+        body = ctk.CTkFrame(self, fg_color="transparent")
+        body.grid(row=0, column=0, sticky="nsew", padx=24, pady=(22, 0))
+        theme.heading(body, title, role="title").grid(row=0, column=0, sticky="w")
+        theme.caption(
+            body, message, role="body", color=theme.TEXT_2, wraplength=400, justify="left",
+        ).grid(row=1, column=0, sticky="w", pady=(4, 12))
+        self._entry = ctk.CTkEntry(body, width=400, height=36, font=theme.font("body"),
+                                   placeholder_text=placeholder)
+        self._entry.grid(row=2, column=0, sticky="ew")
+        if initial:
+            self._entry.insert(0, initial)
+            self._entry.select_range(0, "end")
+        # Always laid out, so a validation message does not resize the window.
+        self._error = theme.caption(body, "", color=theme.DANGER)
+        self._error.grid(row=3, column=0, sticky="w", pady=(6, 0))
+
+        buttons = ctk.CTkFrame(self, fg_color="transparent")
+        buttons.grid(row=1, column=0, sticky="e", padx=24, pady=(10, 20))
+        theme.button(buttons, "Cancel", self._close, variant="ghost").pack(
+            side="left", padx=(0, 8))
+        theme.button(buttons, confirm, self._accept, variant="primary").pack(side="left")
+
+        self.bind("<Return>", lambda _e: self._accept())
+        self.bind("<Escape>", lambda _e: self._close())
+        self.protocol("WM_DELETE_WINDOW", self._close)
+
+        self.update_idletasks()
+        scale = max(theme.widget_scale(self), 1)
+        if owner is not None:
+            theme.center_on(self, owner, int(max(448, self.winfo_reqwidth() // scale)),
+                            int(self.winfo_reqheight() / scale))
+        self.grab_set()
+        self.after(60, self._focus)
+
+    def _focus(self) -> None:
+        try:
+            self.lift()
+            self.focus_force()
+            self._entry.focus_set()
+        except tk.TclError:
+            pass
+
+    def _accept(self) -> None:
+        answer = self._entry.get().strip()
+        problem = self._validate(answer) if self._validate else ""
+        if problem:
+            self._error.configure(text=problem)
+            return
+        self.result = answer
+        self._close()
+
+    def _close(self) -> None:
+        try:
+            self.grab_release()
+        except tk.TclError:
+            pass
+        self.destroy()
+
+
+def asktext(title: str, message: str, parent=None, *, initial: str = "",
+            confirm: str = "OK", placeholder: str = "",
+            validate: Optional[Callable[[str], str]] = None) -> Optional[str]:
+    """Ask for one line of text; ``None`` if the user backed out.
+
+    ``validate`` returns what is wrong with an answer, or ``""``; a problem is
+    shown under the field and the dialog stays open.
+    """
+    dialog = _Prompt(parent, title, message, initial=initial, confirm=confirm,
+                     placeholder=placeholder, validate=validate)
     try:
         dialog.wait_window()
     except tk.TclError:

@@ -38,6 +38,7 @@ from gui.log_panel import LogPanel
 from gui.maintenance import MaintenanceWindow
 from gui.palette import Command, CommandPalette
 from gui.stack_window import StackWindow
+from models import groups as grouping
 from models.host import (
     UPDATES_FAILED,
     UPDATES_UNKNOWN,
@@ -77,6 +78,9 @@ class App(ctk.CTk):
         theme.style_window(self)
 
         self._hosts, skipped = _read_hosts()
+        self._settings = settings.load()
+        self._groups = grouping.load(self._settings.get("groups"))
+        grouping.arrange(self._hosts, self._groups)
         self._active: Optional[Host] = None
         self._ssh: Optional[SSHClient] = None
         self._stack_vars: dict[str, tk.BooleanVar] = {}
@@ -179,9 +183,12 @@ class App(ctk.CTk):
         theme.overline(section, "Hosts").grid(row=0, column=0, sticky="w")
         self._host_count = theme.caption(section, "", color=theme.TEXT_3)
         self._host_count.grid(row=0, column=1, sticky="e", padx=(0, 6))
+        group_icon = theme.icon_button(section, "new_group", self._new_group, size=24)
+        group_icon.grid(row=0, column=2, sticky="e", padx=(0, 2))
+        theme.Tooltip(group_icon, "New group")
         add_icon = theme.icon_button(section, "+", self._add_host, size=24,
                                      font=theme.font("title"))
-        add_icon.grid(row=0, column=2, sticky="e")
+        add_icon.grid(row=0, column=3, sticky="e")
         theme.Tooltip(add_icon, "Add host  (Ctrl+N)")
 
         self._host_list = HostList(
@@ -191,6 +198,9 @@ class App(ctk.CTk):
             on_remove=self._remove_host,
             on_toggle=self._on_bulk_toggled,
             on_activate=self._activate_host,
+            on_move_host=self._move_host,
+            on_move_group=self._move_group,
+            on_group=self._on_group_action,
         )
         # The list keeps its own gutter on the trailing edge for the scrollbar.
         self._host_list.grid(row=3, column=0, sticky="nsew", padx=(8, 0))
@@ -410,6 +420,7 @@ class App(ctk.CTk):
                 lambda h=host: self._set_included(h, not h.include_in_bulk),
                 host.address, "Host", keywords="toggle bulk all hosts exclude")
         add("Add host…", self._add_host, group="App", hint="Ctrl N", keywords="new")
+        add("New group…", self._new_group, group="App", keywords="folder organise organize")
         add("Import hosts from SSH config…", self._import_from_ssh_config, group="App",
             hint="Ctrl I", keywords="vscode remote")
         add("Save activity log…", self._log.save, group="App", keywords="export")
@@ -742,10 +753,113 @@ class App(ctk.CTk):
         self._update_connection_display()
 
     def _refresh_host_list(self) -> None:
-        self._host_list.set_hosts(self._hosts)
+        # Also what files a host that was just added or imported with the
+        # ungrouped ones, ahead of the groups.
+        grouping.arrange(self._hosts, self._groups)
+        self._host_list.set_hosts(self._hosts, self._groups)
         self._host_list.set_active(self._active)
         self._host_count.configure(text=str(len(self._hosts)) if self._hosts else "")
         self._update_bulk_scope()
+
+    # ──────────────────────────────────────────────────────────────────────────
+    # Groups and ordering
+    # ──────────────────────────────────────────────────────────────────────────
+
+    def _may_reorganize(self) -> bool:
+        """Whether the list may be rearranged now; says why not when it may not."""
+        if self._bulk_running:
+            self._log.log("Wait for the fleet-wide run to finish before rearranging "
+                          "hosts.", "warn")
+            return False
+        return True
+
+    def _move_host(self, host: Host, group: str, before: Optional[Host]) -> None:
+        """A host was dropped somewhere, or sent to a group from its menu."""
+        if host not in self._hosts or not self._may_reorganize():
+            return
+        was = host.group
+        if not grouping.move_host(self._hosts, self._groups, host, group, before):
+            return
+        target = grouping.find(self._groups, host.group)
+        if target is not None and target.collapsed and was != host.group:
+            target.collapsed = False  # Show where it went.
+        self._groups_changed()
+        if was != host.group:
+            where = f"moved to {host.group}" if host.group else f"taken out of {was}"
+            self._log.log(f"{host.display_name} {where}.")
+
+    def _move_group(self, name: str, before: Optional[str]) -> None:
+        if self._may_reorganize() and grouping.move_group(
+                self._hosts, self._groups, name, before):
+            self._groups_changed()
+
+    def _on_group_action(self, action: str, name: str, host: Optional[Host]) -> None:
+        if action == "toggled":
+            self._save_groups()  # The list has already redrawn itself.
+        elif action == "new":
+            self._new_group(host)
+        elif action == "rename":
+            self._rename_group(name)
+        elif action == "delete":
+            self._delete_group(name)
+
+    def _new_group(self, host: Optional[Host] = None) -> None:
+        """Ask for a name and add a group — holding ``host``, when given one."""
+        if not self._may_reorganize():
+            return
+        about = (f"{host.display_name} will be moved into it." if host is not None
+                 else "Drag hosts onto it, or right-click a host and choose Move to group.")
+        name = dialogs.asktext(
+            "New group", about, parent=self, confirm="Create group",
+            placeholder="Production, Home lab, Client name…",
+            validate=lambda text: grouping.name_error(self._groups, text),
+        )
+        if not name:
+            return
+        group = grouping.add(self._groups, name)
+        if host is not None and host in self._hosts:
+            grouping.move_host(self._hosts, self._groups, host, group.name)
+        self._groups_changed()
+        self._log.log(f"Created group {group.name}.")
+
+    def _rename_group(self, name: str) -> None:
+        group = grouping.find(self._groups, name)
+        if group is None or not self._may_reorganize():
+            return
+        new = dialogs.asktext(
+            "Rename group", f"A new name for {group.name}.", parent=self,
+            initial=group.name, confirm="Rename",
+            validate=lambda text: grouping.name_error(self._groups, text, group.name),
+        )
+        if new and grouping.rename(self._hosts, self._groups, group.name, new):
+            self._groups_changed()
+
+    def _delete_group(self, name: str) -> None:
+        group = grouping.find(self._groups, name)
+        if group is None or not self._may_reorganize():
+            return
+        count = len(grouping.members(self._hosts, group.name))
+        if count and not dialogs.askyesno(
+            "Delete group?",
+            f"{group.name} will be deleted. Its {count} host{'' if count == 1 else 's'} "
+            f"stay in the list, ungrouped.",
+            parent=self, confirm="Delete group", tone="danger",
+        ):
+            return
+        grouping.remove(self._hosts, self._groups, group.name)
+        self._groups_changed()
+        self._log.log(f"Deleted group {group.name}.")
+
+    def _groups_changed(self) -> None:
+        """Persist and redraw after hosts or groups were rearranged."""
+        self._save_hosts_soon()
+        self._save_groups()
+        self._refresh_host_list()
+
+    def _save_groups(self) -> None:
+        """Write the groups' order and collapsed state beside the window state."""
+        self._settings["groups"] = grouping.dump(self._groups)
+        settings.save(dict(self._settings))
 
     def _bulk_hosts(self) -> list[Host]:
         """The hosts the fleet-wide actions act on: those switched on in the sidebar."""
@@ -1474,8 +1588,7 @@ class App(ctk.CTk):
 
     def _restore_window_state(self) -> None:
         """Reopen where the window was left, on the host that was selected."""
-        saved = settings.load()
-        self._settings = saved
+        saved = self._settings
         geometry = settings.usable_geometry(saved.get("geometry", ""),
                                             settings.virtual_screen(self))
         if geometry:
@@ -1490,7 +1603,8 @@ class App(ctk.CTk):
             self.after(10, lambda: self._select_host(host))
 
     def _save_window_state(self) -> None:
-        data = dict(getattr(self, "_settings", {}))
+        data = dict(self._settings)
+        data["groups"] = grouping.dump(self._groups)
         try:
             maximized = self.state() == "zoomed"
             data["maximized"] = maximized

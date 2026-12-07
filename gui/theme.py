@@ -245,6 +245,9 @@ def tk_font(widget: tk.Misc, role: str = "body") -> tkfont.Font:
 
 #: name -> (codepoint in the system icon font, glyph to use without one)
 _ICONS = {
+    "expanded": ("", "▾"),
+    "collapsed": ("", "▸"),
+    "new_group": ("", "⊞"),
     "edit": ("", "✎"),
     "close": ("", "✕"),
 }

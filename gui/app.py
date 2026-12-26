@@ -266,6 +266,10 @@ class App(ctk.CTk):
 
         title_row = ctk.CTkFrame(identity, fg_color="transparent")
         title_row.pack(anchor="w")
+        # The host's icon in its colour, as on its card in the sidebar.
+        self._host_tile = ctk.CTkLabel(
+            title_row, text="", width=32, height=32, corner_radius=9,
+            font=ctk.CTkFont(family=theme.ICON_FAMILY or theme.UI_FAMILY, size=15))
         self._host_title = theme.heading(title_row, "No host selected", role="display")
         self._host_title.pack(side="left")
 
@@ -515,6 +519,16 @@ class App(ctk.CTk):
         self._header_fit_job = None
         full = self._header_full
         room = self._identity.winfo_width()
+        host = self._active
+        if host is None:
+            self._host_tile.pack_forget()
+        else:
+            color = host.color or theme.TEXT_2
+            self._host_tile.configure(
+                text=theme.host_icon(host.icon), text_color=color,
+                fg_color=theme.tint(color, 0.22 if host.color else 0.09, theme.BG))
+            self._host_tile.pack(side="left", padx=(0, 12), before=self._host_title)
+            room -= round(44 * theme.widget_scale(self))
         if room <= 1:  # Not laid out yet; <Configure> comes back with a size.
             self._host_title.configure(text=full["title"])
             self._os_badge.configure(text=full["os"])
@@ -592,6 +606,8 @@ class App(ctk.CTk):
             port=result["port"],
             label=result["label"],
             key_path=result["key_path"],
+            icon=result["icon"],
+            color=result["color"],
         )
         if result["password"]:
             save_password(host.hostname, host.username, result["password"])
@@ -618,6 +634,7 @@ class App(ctk.CTk):
         host.port = result["port"]
         host.label = result["label"]
         host.key_path = result["key_path"]
+        host.icon, host.color = result["icon"], result["color"]
 
         # Keep the stored secret attached to the account it belongs to. Renaming
         # a host used to strand its password under the old user@host key, so the
@@ -1744,9 +1761,10 @@ def _host_colors(hosts: list[Host]) -> dict[int, str]:
 
     Assigned by position in the full list rather than among the hosts taking
     part, so a host keeps its colour from one bulk run to the next whichever of
-    its neighbours are switched off.
+    its neighbours are switched off. A host given a colour of its own keeps that.
     """
-    return {id(host): theme.host_color(index) for index, host in enumerate(hosts)}
+    return {id(host): host.color or theme.host_color(index)
+            for index, host in enumerate(hosts)}
 
 
 def _source_label(name: str, width: int) -> str:

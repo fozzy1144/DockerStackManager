@@ -53,11 +53,13 @@ class HostDialog(ctk.CTkToplevel):
         super().__init__(parent)
         self.result: dict | None = None
         self._host = host
+        self._icon = host.icon if host else ""
+        self._color = host.color if host else ""
 
         self.title("Edit host" if host else "Add host")
         self.resizable(False, False)
         self.transient(parent)
-        theme.present(self, parent, (480, 600),
+        theme.present(self, parent, (480, 726),
                       focus=lambda: (self._label if host else self._host_entry).focus_set())
         self.grab_set()
 
@@ -101,17 +103,19 @@ class HostDialog(ctk.CTkToplevel):
 
         self._user = self._field(body, 6, "Username", "root")
 
-        theme.divider(body).grid(row=8, column=0, columnspan=2, sticky="ew", pady=(18, 4))
+        self._build_look(body, 8)
+
+        theme.divider(body).grid(row=18, column=0, columnspan=2, sticky="ew", pady=(18, 4))
         theme.overline(body, "Authentication").grid(
-            row=9, column=0, columnspan=2, sticky="w", pady=(8, 0)
+            row=19, column=0, columnspan=2, sticky="w", pady=(8, 0)
         )
 
         # ── SSH Key ───────────────────────────────────────────────────────────
         theme.text(body, "Private key file", "small_strong", theme.TEXT_2).grid(
-            row=10, column=0, columnspan=2, sticky="w", pady=(10, 4)
+            row=20, column=0, columnspan=2, sticky="w", pady=(10, 4)
         )
         key_row = ctk.CTkFrame(body, fg_color="transparent")
-        key_row.grid(row=11, column=0, columnspan=2, sticky="ew")
+        key_row.grid(row=21, column=0, columnspan=2, sticky="ew")
         key_row.grid_columnconfigure(0, weight=1)
         self._key_var = tk.StringVar()
         self._key_entry = self._entry(key_row, "~/.ssh/id_ed25519", textvariable=self._key_var)
@@ -120,9 +124,9 @@ class HostDialog(ctk.CTkToplevel):
 
         # ── Password ─────────────────────────────────────────────────────────
         self._pass_label = theme.text(body, self._password_hint(), "small_strong", theme.TEXT_2)
-        self._pass_label.grid(row=12, column=0, columnspan=2, sticky="w", pady=(12, 4))
+        self._pass_label.grid(row=22, column=0, columnspan=2, sticky="w", pady=(12, 4))
         pass_row = ctk.CTkFrame(body, fg_color="transparent")
-        pass_row.grid(row=13, column=0, columnspan=2, sticky="ew")
+        pass_row.grid(row=23, column=0, columnspan=2, sticky="ew")
         pass_row.grid_columnconfigure(0, weight=1)
         self._pass = self._entry(pass_row, "password", show="•")
         self._pass.grid(row=0, column=0, sticky="ew", padx=(0, 8))
@@ -131,7 +135,7 @@ class HostDialog(ctk.CTkToplevel):
         self._reveal.grid(row=0, column=1)
         theme.caption(
             body, "Stored in the system credential manager, never on disk.", role="caption"
-        ).grid(row=14, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ).grid(row=24, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
         # Whether a password is required depends on whether a key is set, so the
         # hint has to follow the key field as it is typed or browsed to.
@@ -148,6 +152,58 @@ class HostDialog(ctk.CTkToplevel):
         theme.button(btn_frame, "Cancel", self._cancel, variant="ghost").pack(
             side="right", padx=(0, 8)
         )
+
+    def _build_look(self, body, row: int) -> None:
+        """Pickers for how the host looks in the sidebar: its icon and colour."""
+        theme.text(body, "Icon and colour", "small_strong", theme.TEXT_2).grid(
+            row=row, column=0, columnspan=2, sticky="w", pady=(14, 6))
+        look = ctk.CTkFrame(body, fg_color="transparent")
+        look.grid(row=row + 1, column=0, columnspan=2, sticky="w")
+
+        icons = ctk.CTkFrame(look, fg_color="transparent")
+        icons.pack(anchor="w")
+        face = ctk.CTkFont(family=theme.ICON_FAMILY or theme.UI_FAMILY, size=14)
+        self._icon_buttons: dict[str, ctk.CTkButton] = {}
+        for index, name in enumerate(theme.HOST_ICONS):
+            button = ctk.CTkButton(
+                icons, text=theme.host_icon(name), font=face, width=32, height=32,
+                corner_radius=8, border_width=1,
+                command=lambda chosen=name: self._pick(icon=chosen))
+            button.grid(row=index // 9, column=index % 9, padx=(0, 6), pady=(0, 6))
+            theme.Tooltip(button, name.capitalize())
+            self._icon_buttons[name] = button
+
+        colors = ctk.CTkFrame(look, fg_color="transparent")
+        colors.pack(anchor="w", pady=(4, 0))
+        self._color_buttons: dict[str, ctk.CTkButton] = {}
+        for index, color in enumerate(("",) + theme.HOST_COLORS):
+            button = ctk.CTkButton(
+                colors, text="", width=22, height=22, corner_radius=11, border_width=2,
+                fg_color=color or theme.SURFACE_3, hover_color=color or theme.SURFACE_3,
+                command=lambda chosen=color: self._pick(color=chosen))
+            button.grid(row=0, column=index, padx=(0, 8))
+            if not color:
+                theme.Tooltip(button, "No colour of its own")
+            self._color_buttons[color] = button
+        self._pick()
+
+    def _pick(self, icon: Optional[str] = None, color: Optional[str] = None) -> None:
+        """Choose an icon or a colour, and show the choice on both pickers."""
+        if icon is not None:
+            self._icon = "" if icon == theme.HOST_ICONS[0] else icon
+        if color is not None:
+            self._color = color
+        shown = self._icon if self._icon in theme.HOST_ICONS else theme.HOST_ICONS[0]
+        accent = self._color or theme.TEXT
+        for name, button in self._icon_buttons.items():
+            chosen = name == shown
+            fill = theme.tint(accent, 0.18, theme.BG) if chosen else theme.SURFACE
+            button.configure(
+                fg_color=fill, hover_color=fill if chosen else theme.SURFACE_2,
+                text_color=accent if chosen else theme.TEXT_3,
+                border_color=theme.tint(accent, 0.55, theme.BG) if chosen else theme.BORDER)
+        for value, button in self._color_buttons.items():
+            button.configure(border_color=theme.TEXT if value == self._color else theme.BG)
 
     def _field(self, parent, row: int, label: str, placeholder: str, hint: str = ""):
         heading = ctk.CTkFrame(parent, fg_color="transparent")
@@ -249,6 +305,8 @@ class HostDialog(ctk.CTkToplevel):
             "key_path": key_path,
             "port": port,
             "label": self._label.get().strip(),
+            "icon": self._icon,
+            "color": self._color,
         }
         self.destroy()
 

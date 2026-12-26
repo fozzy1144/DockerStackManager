@@ -27,8 +27,9 @@ from core.ssh_client import SSHClient
 from gui import dialogs, theme
 from gui.code_editor import CodeEditor
 from gui.compose_editor import _FindBar
-from gui.file_tree import FileTree
+from gui.file_tree import FileTree, icon_for
 from gui.host_list import _context_menu
+from gui.tab_strip import Tab, TabStrip
 from gui.terminal_view import TerminalView
 
 Logger = Callable[..., None]
@@ -38,6 +39,12 @@ _LANGUAGES = {
     "config": "Config", "docker": "Dockerfile", "text": "Plain text",
 }
 _POLL_MS = 15
+_SHORTCUTS = (
+    ("Save the file", "Ctrl+S"),
+    ("Find and replace", "Ctrl+F"),
+    ("Close the tab", "Ctrl+W"),
+    ("Jump to the terminal", "Ctrl+`"),
+)
 _HIGHLIGHTED = remote_files.HASH_COMMENT_KINDS | {"json"}
 """Kinds the editor's highlighter (built for YAML) colours sensibly."""
 
@@ -52,40 +59,6 @@ class _Document:
     crlf: bool = False
     """Whether the file used Windows line endings, to be put back on save."""
     saving: bool = False
-
-
-class _Tabs(ctk.CTkFrame):
-    """A strip of closable tabs. Rebuilt from scratch on :meth:`show` — there
-    are never many — so it holds no state of its own."""
-
-    def __init__(self, parent, *, on_select: Callable[[str], None],
-                 on_close: Callable[[str], None]):
-        super().__init__(parent, fg_color="transparent", height=32)
-        self._on_select = on_select
-        self._on_close = on_close
-
-    def show(self, items: list[tuple[str, str, bool, str]], active: str) -> None:
-        """``items`` are ``(key, title, modified, tooltip)``."""
-        for child in self.winfo_children():
-            child.destroy()
-        for key, title, modified, tip in items:
-            current = key == active
-            tab = ctk.CTkFrame(self, corner_radius=7, height=28,
-                               fg_color=theme.SURFACE_3 if current else "transparent")
-            tab.pack(side="left", padx=(0, 2))
-            label = ctk.CTkButton(
-                tab, text=("●  " if modified else "") + theme.fit_text(title, 22, len),
-                command=lambda k=key: self._on_select(k), height=26, width=20,
-                corner_radius=7, fg_color="transparent", font=theme.font("small"),
-                hover_color=theme.SURFACE_3 if current else theme.SURFACE_2,
-                text_color=theme.TEXT if current else theme.TEXT_2,
-            )
-            label.pack(side="left", padx=(4, 0), pady=1)
-            close = theme.icon_button(tab, "close", lambda k=key: self._on_close(k), size=20,
-                                      color=theme.TEXT_3)
-            close.pack(side="left", padx=(0, 4))
-            if tip:
-                theme.Tooltip(label, tip)
 
 
 class Workspace(ctk.CTkFrame):
@@ -118,32 +91,75 @@ class Workspace(ctk.CTkFrame):
 
         self.grid_rowconfigure(0, weight=1)
         self.grid_columnconfigure(0, weight=1)
-        sash = dict(bg=theme.BG, bd=0, sashwidth=round(8 * theme.widget_scale(self)),
-                    sashrelief="flat", opaqueresize=True)
-        self._columns = tk.PanedWindow(self, orient="horizontal", **sash)
-        self._columns.grid(row=0, column=0, sticky="nsew")
+        # One object, not three cards. The panes sit flush inside a single
+        # frame and are told apart by hairlines — which are just the frame's
+        # own colour showing through one-pixel sashes.
+        scale = theme.widget_scale(self)
+        edge = round(2 * scale)
+        frame = ctk.CTkFrame(self, fg_color=theme.BORDER, corner_radius=6)
+        frame.grid(row=0, column=0, sticky="nsew")
+        frame.grid_rowconfigure(0, weight=1)
+        frame.grid_columnconfigure(0, weight=1)
+        sash = dict(bg=theme.BORDER, bd=0, sashwidth=1, sashpad=0, sashrelief="flat",
+                    opaqueresize=True)
+        self._columns = tk.PanedWindow(frame, orient="horizontal", **sash)
+        self._columns.grid(row=0, column=0, sticky="nsew", padx=edge, pady=(edge, 0))
         self._build_explorer()
         self._stack = tk.PanedWindow(self._columns, orient="vertical", **sash)
         self._columns.add(self._stack, minsize=320, stretch="always")
         self._build_editor()
         self._build_terminal_panel()
+        self._build_status_bar(frame, edge)
         self._show_editor_state()
         self._show_terminal_state()
         self._update_explorer_state()
 
     # ── Construction ────────────────────────────────────────────────────────
 
+    def _grip(self, panel, paned: tk.PanedWindow, color: str, *, along_top: bool,
+              low: int, high: int) -> None:
+        """A strip on ``panel``'s edge that drags ``paned``'s sash.
+
+        The sash is a single pixel, which looks right and is impossible to
+        catch; this gives it a few pixels to be caught by, and lights up under
+        the pointer to say so. ``low`` and ``high`` are the least room to leave
+        on either side.
+        """
+        thickness = round(3 * theme.widget_scale(self))
+        grip = tk.Frame(panel, bg=color, bd=0, highlightthickness=0,
+                        cursor="sb_v_double_arrow" if along_top else "sb_h_double_arrow")
+        if along_top:
+            grip.place(x=0, y=0, relwidth=1, height=thickness)
+        else:
+            grip.place(relx=1.0, y=0, anchor="ne", relheight=1, width=thickness)
+
+        def drag(event) -> None:
+            if along_top:
+                room = paned.winfo_height()
+                y = max(low, min(event.y_root - paned.winfo_rooty(), room - high))
+                paned.sash_place(0, 0, y)
+            else:
+                room = paned.winfo_width()
+                x = max(low, min(event.x_root - paned.winfo_rootx(), room - high))
+                paned.sash_place(0, x, 0)
+
+        grip.bind("<B1-Motion>", drag)
+        grip.bind("<Enter>", lambda _e: grip.configure(bg=theme.ACCENT))
+        grip.bind("<Leave>", lambda _e: grip.configure(bg=color))
+        grip.lift()
+
     def _build_explorer(self) -> None:
-        panel = theme.card(self._columns, fg_color=theme.SIDEBAR)
-        self._columns.add(panel, minsize=180, width=round(260 * theme.widget_scale(self)),
+        scale = theme.widget_scale(self)
+        panel = ctk.CTkFrame(self._columns, fg_color=theme.SIDEBAR, corner_radius=0)
+        self._columns.add(panel, minsize=round(180 * scale), width=round(264 * scale),
                           stretch="never")
         panel.grid_rowconfigure(2, weight=1)
         panel.grid_columnconfigure(0, weight=1)
 
         header = ctk.CTkFrame(panel, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew", padx=(14, 8), pady=(10, 4))
+        header.grid(row=0, column=0, sticky="ew", padx=(14, 8), pady=(8, 4))
         header.grid_columnconfigure(0, weight=1)
-        theme.overline(header, "Explorer").grid(row=0, column=0, sticky="w")
+        theme.text(header, "Files", "small_strong", theme.TEXT_2).grid(row=0, column=0, sticky="w")
         self._explorer_buttons = []
         for column, (glyph, tip, command) in enumerate((
             ("new_file", "New file", lambda: self._new_item(folder=False)),
@@ -157,85 +173,97 @@ class Workspace(ctk.CTkFrame):
             self._explorer_buttons.append(button)
 
         location = ctk.CTkFrame(panel, fg_color="transparent")
-        location.grid(row=1, column=0, sticky="ew", padx=(10, 10), pady=(0, 6))
+        location.grid(row=1, column=0, sticky="ew", padx=(10, 12), pady=(0, 8))
         location.grid_columnconfigure(1, weight=1)
         up = theme.icon_button(location, "up", self._go_up, size=26)
         up.grid(row=0, column=0, padx=(0, 4))
         theme.Tooltip(up, "Up one folder")
         self._explorer_buttons.append(up)
-        self._location = ctk.CTkEntry(location, height=28, font=theme.font("small"),
-                                      placeholder_text="Folder path")
+        self._location = ctk.CTkEntry(
+            location, height=26, font=theme.font("mono_small"), placeholder_text="Folder path",
+            fg_color=theme.INSET, border_width=1, border_color=theme.BORDER, corner_radius=5)
         self._location.grid(row=0, column=1, sticky="ew")
         self._location.bind("<Return>", lambda _e: self._go_to(self._location.get()))
         theme.Tooltip(self._location, "Type a folder path and press Enter (~ is your home)")
 
         self._tree = FileTree(panel, load=self._list_dir, on_open=self._open_entry,
                               on_menu=self._tree_menu, on_key=self._tree_key)
-        self._tree.grid(row=2, column=0, sticky="nsew", padx=1, pady=(0, 8))
+        self._tree.grid(row=2, column=0, sticky="nsew", pady=(0, 6))
         self._explorer_hint = theme.caption(
             panel, "Connect to browse this host's files.", role="small", justify="left",
             wraplength=200)
+        self._grip(panel, self._columns, theme.SIDEBAR, along_top=False,
+                   low=round(180 * scale), high=round(320 * scale))
 
     def _build_editor(self) -> None:
-        panel = theme.card(self._stack)
-        self._stack.add(panel, minsize=140, stretch="always")
-        panel.grid_rowconfigure(2, weight=1)
+        scale = theme.widget_scale(self)
+        panel = ctk.CTkFrame(self._stack, fg_color=theme.INSET, corner_radius=0)
+        self._stack.add(panel, minsize=round(140 * scale), stretch="always")
+        panel.grid_rowconfigure(3, weight=1)
         panel.grid_columnconfigure(0, weight=1)
-        self._editor_panel = panel
 
-        self._tabs = _Tabs(panel, on_select=self._activate, on_close=self.close_document)
-        self._tabs.grid(row=0, column=0, sticky="ew", padx=8, pady=(8, 4))
+        self._tabs = TabStrip(panel, on_select=self._activate, on_close=self.close_document)
         self._find_bar = _FindBar(panel, self._current_editor, on_close=self._hide_find)
+        # Where the open file lives, read left to right like the tree reads
+        # top to bottom.
+        self._crumbs = tk.Label(panel, bg=theme.INSET, fg=theme.TEXT_3, anchor="w", bd=0,
+                                font=theme.tk_font(self, "caption"),
+                                padx=round(16 * scale), pady=round(5 * scale))
 
-        self._editor_area = ctk.CTkFrame(panel, fg_color="transparent")
-        self._editor_area.grid(row=2, column=0, sticky="nsew", padx=1)
+        self._editor_area = ctk.CTkFrame(panel, fg_color="transparent", corner_radius=0)
+        self._editor_area.grid(row=3, column=0, sticky="nsew")
         self._editor_area.grid_rowconfigure(0, weight=1)
         self._editor_area.grid_columnconfigure(0, weight=1)
 
         self._placeholder = ctk.CTkFrame(self._editor_area, fg_color="transparent")
         box = ctk.CTkFrame(self._placeholder, fg_color="transparent")
-        box.place(relx=0.5, rely=0.5, anchor="center")
-        self._placeholder_title = theme.heading(box, "", role="heading")
+        box.place(relx=0.5, rely=0.46, anchor="center")
+        self._placeholder_title = theme.heading(box, "", role="title")
         self._placeholder_title.pack()
         self._placeholder_text = ctk.CTkLabel(
             box, text="", font=theme.font("small"), text_color=theme.TEXT_3, justify="center")
-        self._placeholder_text.pack(pady=(6, 0))
-
-        theme.divider(panel).grid(row=3, column=0, sticky="ew", padx=1)
-        strip = ctk.CTkFrame(panel, fg_color="transparent", height=26)
-        strip.grid(row=4, column=0, sticky="ew", padx=12, pady=(3, 5))
-        strip.grid_columnconfigure(0, weight=1)
-        self._status_path = theme.caption(strip, "", color=theme.TEXT_3)
-        self._status_path.grid(row=0, column=0, sticky="w")
-        self._status_info = theme.caption(strip, "", color=theme.TEXT_3, anchor="e")
-        self._status_info.grid(row=0, column=1, sticky="e")
+        self._placeholder_text.pack(pady=(4, 0))
+        self._shortcuts = ctk.CTkFrame(box, fg_color="transparent")
+        for row, (action, keys) in enumerate(_SHORTCUTS):
+            theme.text(self._shortcuts, action, "small", theme.TEXT_3, anchor="e").grid(
+                row=row, column=0, sticky="e", padx=(0, 14), pady=4)
+            caps = ctk.CTkFrame(self._shortcuts, fg_color="transparent")
+            caps.grid(row=row, column=1, sticky="w")
+            for key in keys.split("+"):
+                ctk.CTkLabel(caps, text=key, font=theme.font("caption"), height=20, width=26,
+                             text_color=theme.TEXT_2, fg_color=theme.SURFACE_2,
+                             corner_radius=5).pack(side="left", padx=(0, 4))
 
     def _build_terminal_panel(self) -> None:
-        panel = theme.card(self._stack, fg_color=theme.INSET)
-        self._stack.add(panel, minsize=110, height=round(250 * theme.widget_scale(self)),
+        scale = theme.widget_scale(self)
+        panel = ctk.CTkFrame(self._stack, fg_color=theme.INSET, corner_radius=0)
+        self._stack.add(panel, minsize=round(110 * scale), height=round(260 * scale),
                         stretch="never")
         panel.grid_rowconfigure(1, weight=1)
         panel.grid_columnconfigure(0, weight=1)
 
-        header = ctk.CTkFrame(panel, fg_color="transparent")
-        header.grid(row=0, column=0, sticky="ew", padx=(14, 8), pady=(6, 2))
-        header.grid_columnconfigure(1, weight=1)
-        theme.overline(header, "Terminal").grid(row=0, column=0, sticky="w", padx=(0, 10))
-        self._terminal_tabs = _Tabs(header, on_select=self._activate_terminal_key,
-                                    on_close=self._close_terminal_key)
-        self._terminal_tabs.grid(row=0, column=1, sticky="w")
+        header = tk.Frame(panel, bg=theme.SURFACE, bd=0, highlightthickness=0)
+        header.grid(row=0, column=0, sticky="ew")
+        header.grid_columnconfigure(0, weight=1)
+        self._terminal_tabs = TabStrip(header, on_select=self._activate_terminal_key,
+                                       on_close=self._close_terminal_key)
+        self._terminal_tabs.grid(row=0, column=0, sticky="ew")
+        tools = tk.Frame(header, bg=theme.SURFACE, bd=0, highlightthickness=0)
+        tools.grid(row=0, column=1, sticky="nsew")
+        theme.divider(tools).pack(side="bottom", fill="x")
         self._terminal_buttons = []
-        for column, (glyph, tip, command) in enumerate((
+        for glyph, tip, command in (
             ("add", "New terminal  (Ctrl+Shift+`)", self.new_terminal),
             ("delete", "Close this terminal", lambda: self._close_terminal(self._active_terminal)),
-        ), start=2):
-            button = theme.icon_button(header, glyph, command, size=24)
-            button.grid(row=0, column=column, padx=(2, 0))
+        ):
+            button = theme.icon_button(tools, glyph, command, size=24, bg_color=theme.SURFACE)
+            button.pack(side="left", padx=(2, 0), pady=4)
             theme.Tooltip(button, tip)
             self._terminal_buttons.append(button)
+        tk.Frame(tools, bg=theme.SURFACE, width=round(8 * scale)).pack(side="left")
 
         self._terminal_area = tk.Frame(panel, bg=theme.INSET, bd=0, highlightthickness=0)
-        self._terminal_area.grid(row=1, column=0, sticky="nsew", padx=(4, 2), pady=(0, 6))
+        self._terminal_area.grid(row=1, column=0, sticky="nsew", padx=(8, 2), pady=(4, 4))
         self._terminal_area.grid_rowconfigure(0, weight=1)
         self._terminal_area.grid_columnconfigure(0, weight=1)
         self._terminal_hint = ctk.CTkFrame(self._terminal_area, fg_color="transparent")
@@ -245,6 +273,33 @@ class Workspace(ctk.CTkFrame):
         self._terminal_hint_text.pack()
         self._terminal_hint_button = theme.button(box, "New terminal", self.new_terminal,
                                                   variant="secondary", size="sm")
+        self._grip(panel, self._stack, theme.SURFACE, along_top=True,
+                   low=round(140 * scale), high=round(110 * scale))
+
+    def _build_status_bar(self, frame, edge: int) -> None:
+        """One line for the whole workspace: which host on the left, and what
+        there is to know about the open file on the right."""
+        scale = theme.widget_scale(self)
+        bar = tk.Frame(frame, bg=theme.SURFACE, bd=0, highlightthickness=0)
+        bar.grid(row=1, column=0, sticky="ew", padx=edge, pady=(1, edge))
+        font = theme.tk_font(self, "caption")
+
+        def label(side: str, **options) -> tk.Label:
+            made = tk.Label(bar, bg=theme.SURFACE, fg=theme.TEXT_3, font=font, bd=0,
+                            pady=round(4 * scale), **options)
+            made.pack(side=side)
+            return made
+
+        self._status_dot = label("left", text="\u25cf", padx=0)
+        self._status_dot.pack_configure(padx=(round(12 * scale), round(6 * scale)))
+        self._status_host = label("left", padx=0)
+        gap = round(9 * scale)
+        tk.Frame(bar, bg=theme.SURFACE, width=round(6 * scale)).pack(side="right")
+        self._status_encoding = label("right", padx=gap)
+        self._status_endings = label("right", padx=gap)
+        self._status_language = label("right", padx=gap)
+        self._status_cursor = label("right", padx=gap)
+        self._status_state = label("right", padx=gap)
 
     # ── Session ─────────────────────────────────────────────────────────────
 
@@ -364,10 +419,13 @@ class Workspace(ctk.CTkFrame):
         for button in self._explorer_buttons:
             button.configure(state=state)
         self._location.configure(state=state)
+        self._status_dot.configure(fg=theme.SUCCESS if self.attached else theme.TEXT_3)
+        self._status_host.configure(text=self._host_name if self.attached else "Not connected",
+                                    fg=theme.TEXT_2 if self.attached else theme.TEXT_3)
         if self.attached:
             self._explorer_hint.place_forget()
         else:
-            self._explorer_hint.place(x=16, y=92)
+            self._explorer_hint.place(x=16, y=88)
 
     def _list_dir(self, path: str, done) -> None:
         ssh = self._ssh
@@ -685,21 +743,28 @@ class Workspace(ctk.CTkFrame):
             if document is not None:
                 title, text = "Opening…", remote_files.basename(document.path)
             elif self.attached:
-                title = "No file open"
-                text = ("Choose a file in the explorer to edit it.\n"
-                        "Ctrl+S save   ·   Ctrl+F find   ·   Ctrl+W close   ·   Ctrl+` terminal")
+                title, text = "No file open", "Choose a file on the left to edit it."
             else:
-                title, text = "Not connected", "Connect to a host to browse and edit its files."
+                title, text = "Not connected", "Connect to this host to browse and edit its files."
             self._placeholder_title.configure(text=title)
             self._placeholder_text.configure(text=text)
+            if document is None and self.attached:
+                self._shortcuts.pack(pady=(22, 0))
+            else:
+                self._shortcuts.pack_forget()
             self._placeholder.grid(row=0, column=0, sticky="nsew")
         self._refresh_tabs()
         self._update_status()
 
     def _refresh_tabs(self) -> None:
+        if self._documents:
+            self._tabs.grid(row=0, column=0, sticky="ew")
+        else:
+            self._tabs.grid_remove()  # An empty strip is only a grey bar.
         self._tabs.show(
-            [(path, remote_files.basename(path),
-              document.editor is not None and document.editor.modified, path)
+            [Tab(path, remote_files.basename(path),
+                 document.editor is not None and document.editor.modified,
+                 *icon_for(remote_files.basename(path)))
              for path, document in self._documents.items()],
             self._active_path,
         )
@@ -718,17 +783,31 @@ class Workspace(ctk.CTkFrame):
     def _update_status(self) -> None:
         document = self._documents.get(self._active_path)
         if document is None or document.editor is None:
-            self._status_path.configure(text="")
-            self._status_info.configure(text="")
+            self._crumbs.grid_remove()
+            for label in (self._status_state, self._status_cursor, self._status_language,
+                          self._status_endings, self._status_encoding):
+                label.configure(text="")
             return
         editor = document.editor
+        parts = document.path.strip("/").split("/")
+        while len(parts) > 2 and sum(map(len, parts)) + 5 * len(parts) > 110:
+            parts = ["…"] + parts[2:]
+        self._crumbs.configure(text="  \u203a  ".join(parts))
+        self._crumbs.grid(row=2, column=0, sticky="ew")
+
         line, column = editor.cursor_position()
         kind = remote_files.file_kind(remote_files.basename(document.path))
-        state = "Saving…" if document.saving else "Modified" if editor.modified else "Saved"
-        self._status_path.configure(text=theme.fit_text(document.path, 70, len))
-        self._status_info.configure(text="   ·   ".join((
-            state, f"Ln {line}, Col {column}", _LANGUAGES.get(kind, "Plain text"),
-            "CRLF" if document.crlf else "LF", "UTF-8")))
+        if document.saving:
+            state, color = "Saving…", theme.TEXT_2
+        elif editor.modified:
+            state, color = "Unsaved changes", theme.WARNING
+        else:
+            state, color = "Saved", theme.TEXT_3
+        self._status_state.configure(text=state, fg=color)
+        self._status_cursor.configure(text=f"Ln {line}, Col {column}")
+        self._status_language.configure(text=_LANGUAGES.get(kind, "Plain text"))
+        self._status_endings.configure(text="CRLF" if document.crlf else "LF")
+        self._status_encoding.configure(text="UTF-8")
 
     def save(self) -> None:
         """Write the active file back to the host."""
@@ -886,7 +965,7 @@ class Workspace(ctk.CTkFrame):
         else:
             self._terminal_hint_text.configure(
                 text="No terminal open." if self.attached
-                else "Connect to a host to open a terminal on it.")
+                else "Connect to this host to open a terminal on it.")
             if self.attached:
                 self._terminal_hint_button.pack(pady=(10, 0))
             else:
@@ -897,11 +976,21 @@ class Workspace(ctk.CTkFrame):
             button.configure(state=state)
         self._refresh_terminal_tabs()
 
+    def _terminal_label(self, terminal: TerminalView) -> str:
+        """What a terminal's tab says: where its shell is, once the shell has
+        said — most set the title to ``user@host: directory`` — and a number
+        until then."""
+        title = terminal.title
+        where = title.rpartition(": ")[2].strip() if ": " in title else ""
+        if len(where) > 30:
+            where = "…" + where[-29:]
+        return where or self._terminal_names.get(terminal, "Terminal")
+
     def _refresh_terminal_tabs(self) -> None:
         active = self._terminal_key(self._active_terminal) if self._active_terminal else ""
         self._terminal_tabs.show(
-            [(self._terminal_key(terminal), self._terminal_names.get(terminal, "Terminal"),
-              False, terminal.title)
+            [Tab(self._terminal_key(terminal), self._terminal_label(terminal),
+                 icon="terminal", color=theme.TEXT_3)
              for terminal in self._terminals],
             active,
         )

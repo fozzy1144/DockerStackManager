@@ -41,6 +41,12 @@ _ICONS = {
     "key": ("lock", "#F59746"),
 }
 _DEFAULT_ICON = ("page", theme.TEXT_3)
+_GUIDE = theme.tint(theme.TEXT_3, 0.22, theme.SIDEBAR)
+
+
+def icon_for(name: str) -> tuple[str, str]:
+    """The icon name and colour for a file called ``name``."""
+    return _ICONS.get(file_kind(name), _DEFAULT_ICON)
 
 
 @dataclass(slots=True)
@@ -100,7 +106,7 @@ class FileTree(tk.Frame):
         self._scrollbar = ctk.CTkScrollbar(
             self, command=self._on_scrollbar, fg_color=theme.SIDEBAR, width=12,
             button_color=theme.SURFACE_3, button_hover_color=theme.BORDER_STRONG)
-        self._scrollbar.grid(row=0, column=1, sticky="ns", padx=(0, 2), pady=2)
+        self._scrollbar.grid(row=0, column=1, sticky="ns", padx=(0, 4), pady=2)
         self._scrollbar.grid_remove()
 
         canvas = self.canvas
@@ -277,6 +283,17 @@ class FileTree(tk.Frame):
             top = index * row_h - self._offset
             middle = top + row_h // 2
             x = px(_LEFT) + row.depth * px(_INDENT)
+            selected = row.node is not None and row.node.entry.path == self._selected
+            if selected:
+                canvas.create_rectangle(0, top, width, top + row_h, width=0,
+                                        fill=_SELECTED if focused else _SELECTED_IDLE)
+            elif row.node is not None and index == self._hover:
+                canvas.create_rectangle(0, top, width, top + row_h, width=0, fill=_HOVER)
+            # A rule under each open folder's chevron, so depth can be read
+            # down the side of a long listing.
+            for level in range(row.depth):
+                guide = px(_LEFT) + level * px(_INDENT) + px(5)
+                canvas.create_line(guide, top, guide, top + row_h, fill=_GUIDE)
             if row.node is None:
                 canvas.create_text(x + px(16), middle, anchor="w", font=name_font,
                                    fill=theme.DANGER if row.failed else theme.TEXT_3,
@@ -284,18 +301,13 @@ class FileTree(tk.Frame):
                                                        name_font.measure))
                 continue
             entry = row.node.entry
-            if entry.path == self._selected:
-                canvas.create_rectangle(0, top, width, top + row_h, width=0,
-                                        fill=_SELECTED if focused else _SELECTED_IDLE)
-            elif index == self._hover:
-                canvas.create_rectangle(0, top, width, top + row_h, width=0, fill=_HOVER)
             opened = entry.is_dir and entry.path in self._expanded
             if entry.is_dir:
                 canvas.create_text(x + px(5), middle, font=chevrons, fill=theme.TEXT_3,
                                    text=theme.icon("expanded" if opened else "collapsed"))
                 icon, color = ("folder_open" if opened else "folder"), _ICONS["folder"][1]
             else:
-                icon, color = _ICONS.get(file_kind(entry.name), _DEFAULT_ICON)
+                icon, color = icon_for(entry.name)
             canvas.create_text(x + px(22), middle, font=icons, fill=color, text=theme.icon(icon))
             hidden = entry.name.startswith(".")
             canvas.create_text(

@@ -180,6 +180,13 @@ class Host:
     state — see :mod:`models.groups`.
     """
 
+    icon: str = ""
+    """Name of the icon on this host's card; empty for the default. Persisted."""
+
+    color: str = ""
+    """``#rrggbb`` identity colour — its icon, and its lines in a bulk run's
+    log. Empty to take the next colour from the palette. Persisted."""
+
     stacks: list[DockerStack] = field(default_factory=list)
 
     pending_updates: int = UPDATES_UNKNOWN
@@ -215,8 +222,17 @@ class Host:
         host = _build(cls, data)
         host.include_in_bulk = bool(host.include_in_bulk)
         host.group = host.group if isinstance(host.group, str) else ""
+        host.icon = host.icon if isinstance(host.icon, str) else ""
+        host.color = host.color if _is_color(host.color) else ""
         host.stacks = _load_stacks(data.get("stacks"))
         return host
+
+
+def _is_color(value: object) -> bool:
+    """Whether ``value`` is a ``#rrggbb`` colour — anything else in the file
+    would reach Tk as a colour name and stop the host list drawing."""
+    return (isinstance(value, str) and len(value) == 7 and value[0] == "#"
+            and all(c in "0123456789abcdefABCDEF" for c in value[1:]))
 
 
 def _load_stacks(raw: object) -> list[DockerStack]:

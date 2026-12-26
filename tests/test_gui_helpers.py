@@ -240,6 +240,19 @@ class TestBulkIdentity(unittest.TestCase):
         colors = [_host_colors(hosts)[id(h)] for h in hosts]
         self.assertEqual(len(set(colors)), len(hosts))
 
+    def test_a_host_given_its_own_colour_keeps_it(self):
+        hosts = [_host(label="a"), _host(label="b", color="#123456"), _host(label="c")]
+        colors = _host_colors(hosts)
+        self.assertEqual(colors[id(hosts[1])], "#123456")
+        self.assertEqual(colors[id(hosts[0])], theme.host_color(0))
+        self.assertEqual(colors[id(hosts[2])], theme.host_color(2))
+
+    def test_every_host_icon_has_a_glyph_and_unknown_names_fall_back(self):
+        glyphs = [theme.host_icon(name) for name in theme.HOST_ICONS]
+        self.assertTrue(all(glyphs))
+        self.assertEqual(theme.host_icon(""), glyphs[0])
+        self.assertEqual(theme.host_icon("from-a-newer-version"), glyphs[0])
+
     def test_colours_cycle_rather_than_run_out(self):
         self.assertEqual(theme.host_color(len(theme.HOST_COLORS)), theme.host_color(0))
 

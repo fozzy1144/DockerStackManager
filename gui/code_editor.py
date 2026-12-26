@@ -507,12 +507,30 @@ class CodeEditor(ctk.CTkFrame):
 def _autohiding(scrollbar: ctk.CTkScrollbar) -> Callable[[str, str], None]:
     """A scroll command that hides ``scrollbar`` while everything is in view."""
 
+    wanted = [True]
+    pending = [False]
+
+    def apply() -> None:
+        pending[0] = False
+        if not scrollbar.winfo_exists():
+            return
+        if wanted[0]:
+            scrollbar.grid()
+        else:
+            scrollbar.grid_remove()
+
     def update(first: str, last: str) -> None:
         scrollbar.set(first, last)
-        if float(first) <= 0.0 and float(last) >= 1.0:
-            scrollbar.grid_remove()
-        else:
-            scrollbar.grid()
+        wanted[0] = not (float(first) <= 0.0 and float(last) >= 1.0)
+        # Not here: Tk can call this while it is part-way through laying out
+        # the very grid the scrollbar is in, and a scrollbar removed then is
+        # mapped again by the layout that was already under way — left on
+        # screen with nothing managing it. A timer rather than an idle
+        # callback, because idle callbacks run inside ``update_idletasks``,
+        # which is exactly where that layout can be.
+        if not pending[0]:
+            pending[0] = True
+            scrollbar.after(1, apply)
 
     return update
 

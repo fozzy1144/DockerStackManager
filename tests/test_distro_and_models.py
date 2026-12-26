@@ -77,6 +77,22 @@ class TestDistroResolution(unittest.TestCase):
 
 
 class TestHost(unittest.TestCase):
+    def test_icon_and_colour_round_trip(self):
+        host = Host("10.0.0.1", "root", icon="cloud", color="#6FA8FF")
+        loaded = Host.from_dict(host.to_dict())
+        self.assertEqual((loaded.icon, loaded.color), ("cloud", "#6FA8FF"))
+
+    def test_hosts_saved_before_icons_existed_load_without_one(self):
+        loaded = Host.from_dict({"hostname": "10.0.0.1", "username": "root"})
+        self.assertEqual((loaded.icon, loaded.color), ("", ""))
+
+    def test_a_colour_that_is_not_a_colour_is_dropped(self):
+        # It would reach Tk as a colour name and stop the host list drawing.
+        for bad in ("red", "#12345", "#12345G", "#1234567", 7, None, ["#123456"]):
+            loaded = Host.from_dict(
+                {"hostname": "10.0.0.1", "username": "root", "color": bad, "icon": 3})
+            self.assertEqual((loaded.icon, loaded.color), ("", ""), bad)
+
     def test_display_name_prefers_the_label(self):
         self.assertEqual(Host("h", "u", label="Box").display_name, "Box")
         self.assertEqual(Host("h", "u").display_name, "h")

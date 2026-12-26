@@ -10,6 +10,7 @@ A desktop GUI for managing and updating Linux hosts and Docker Compose stacks ov
 
 - **Multi-host management** — add as many Linux hosts as you need; switch between them with one click, or double-click to connect
 - **Device groups** — file hosts under named, collapsible groups and drag hosts and groups into the order you want
+- **A look of its own for each host** — give a host an icon and a colour; the colour also marks its lines in a bulk run's log
 - **Import from your SSH config** — pulls in the same hosts VS Code Remote-SSH uses, including key paths, so a machine you already reach from the editor is one click from being managed here
 - **Secure credentials** — passwords stored in the OS credential manager (Windows Credential Manager); never written to disk in plaintext
 - **SSH key support** — connect with a private key file instead of (or alongside) a password
@@ -273,6 +274,7 @@ DockerStackManager/
 │   ├── compose_editor.py    # Editor window: examples, checks, diff, save
 │   ├── stack_window.py      # Containers, actions, images, rollback, logs
 │   ├── maintenance.py       # Disk usage and pruning
+│   ├── tab_strip.py         # Editor and terminal tabs, drawn on a canvas
 │   ├── workspace.py         # Files & terminal view: explorer, editor tabs, terminals
 │   ├── file_tree.py         # Lazily loaded remote file tree, drawn on a canvas
 │   └── terminal_view.py     # Terminal widget over an SSH shell channel

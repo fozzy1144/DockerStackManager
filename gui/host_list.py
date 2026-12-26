@@ -48,6 +48,8 @@ _GAP = 4
 _RADIUS = 10
 _PAD = 9
 _TEXT_X = 33
+_CARD_TEXT_X = 52
+_TILE = 28
 _DOT = 7
 _HALO = 15
 _SWITCH_W, _SWITCH_H, _KNOB = 28, 15, 11
@@ -108,6 +110,8 @@ class _Card:
     name: int = 0
     track: int = 0
     knob: int = 0
+    ring: int = 0
+    """The gap between the status dot and the icon it sits on."""
     halo: int = 0
     """The pulsing ring behind the dot while the host is working, else 0."""
     track_x: int = 0
@@ -368,7 +372,7 @@ class HostList(tk.Canvas):
         tool = px(_TOOL)
         remove_x = switch_x - px(6) - tool
         edit_x = remove_x - px(2) - tool
-        text_x = px(_TEXT_X)
+        text_x = px(_CARD_TEXT_X)
         card = _Card(
             host=host, state=state, top=top, bottom=bottom, right=right,
             name_limit=switch_x - px(8) - text_x,
@@ -391,21 +395,37 @@ class HostList(tk.Canvas):
             )
 
         name_y = top + px(_PAD) + name_h // 2
+        # The host's own icon, on a wash of its own colour.
+        tile = px(_TILE)
+        tile_x = px(13)
+        tile_y = top + px(_PAD) + max(0, (name_h + row_h - tile) // 2)
+        self.create_image(tile_x, tile_y, anchor="nw", image=theme.shape_image(
+            self, tile, tile, px(8), host.color or theme.TEXT_2,
+            alpha=0.22 if host.color else 0.09))
+        self.create_text(tile_x + tile // 2, tile_y + tile // 2,
+                         font=theme.icon_font(self, 12), text=theme.host_icon(host.icon),
+                         fill=host.color or theme.TEXT_2)
+
+        # The status dot rides the icon's corner, ringed in the card's colour.
         dot = px(_DOT)
-        dot_x = px(16) + dot // 2
+        dot_x = tile_x + tile - px(2)
+        dot_y = tile_y + tile - px(2)
+        ring = dot + 2 * px(2)
         mark_color, working = self._marks.get(key, ("", False))
         if mark_color:
             # Mid bulk run the dot is the host's identity, matching its log lines.
             dot_color = mark_color
             if working:
-                card.halo = self.create_image(dot_x, name_y)
+                card.halo = self.create_image(dot_x, dot_y)
         else:
             dot_color = theme.SUCCESS if connected else theme.BORDER_STRONG
             if connected:
                 halo = px(_HALO)
-                self.create_image(dot_x, name_y, image=theme.shape_image(
+                self.create_image(dot_x, dot_y, image=theme.shape_image(
                     self, halo, halo, halo / 2, theme.SUCCESS, alpha=0.20))
-        self.create_image(dot_x, name_y, image=theme.shape_image(
+        card.ring = self.create_image(dot_x, dot_y, image=theme.shape_image(
+            self, ring, ring, ring / 2, state.fill))
+        self.create_image(dot_x, dot_y, image=theme.shape_image(
             self, dot, dot, dot / 2, dot_color))
 
         # Hosts left out of bulk actions recede, so the fleet you are acting on
@@ -676,6 +696,9 @@ class HostList(tk.Canvas):
             card = self._by_host.get(id(host))
             if card is not None:
                 self.itemconfigure(card.background, fill=state.fill)
+                ring = self._px(_DOT) + 2 * self._px(2)
+                self.itemconfigure(card.ring, image=theme.shape_image(
+                    self, ring, ring, ring / 2, state.fill))
 
         self._animate(key, 100, apply)
 

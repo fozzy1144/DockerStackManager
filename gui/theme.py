@@ -134,6 +134,20 @@ HOST_COLORS = (
 )
 
 
+#: Icons a host can be given, in the order the picker shows them. The first is
+#: what a host has until one is chosen.
+HOST_ICONS = (
+    "server", "desktop", "laptop", "cloud", "globe", "home", "chip", "network", "drive",
+    "container", "layers", "code", "shield", "lock", "media", "game", "star", "bolt",
+)
+
+
+def host_icon(name: str) -> str:
+    """The glyph for a host's icon, falling back to the default for a name this
+    version does not know — a file written by a newer one, say."""
+    return icon("host_" + (name if name in HOST_ICONS else HOST_ICONS[0]))
+
+
 def host_color(index: int) -> str:
     """The identity colour for the ``index``-th host, cycling past the palette's end."""
     return HOST_COLORS[index % len(HOST_COLORS)]
@@ -245,6 +259,24 @@ def tk_font(widget: tk.Misc, role: str = "body") -> tkfont.Font:
 
 #: name -> (codepoint in the system icon font, glyph to use without one)
 _ICONS = {
+    "host_server": ("\ue964", "\u25a4"),
+    "host_desktop": ("\ue977", "\u25a3"),
+    "host_laptop": ("\ue7f8", "\u25ad"),
+    "host_cloud": ("\ue753", "\u2601"),
+    "host_globe": ("\ue774", "\u25ce"),
+    "host_home": ("\ue80f", "\u2302"),
+    "host_chip": ("\ue950", "\u25a6"),
+    "host_network": ("\ue839", "\u21c4"),
+    "host_drive": ("\ueda2", "\u25ac"),
+    "host_container": ("\uf158", "\u25c7"),
+    "host_layers": ("\ue81e", "\u2261"),
+    "host_code": ("\ue943", "\u2039\u203a"),
+    "host_shield": ("\uea18", "\u25c6"),
+    "host_lock": ("\ue72e", "\u2022"),
+    "host_media": ("\ue714", "\u25b6"),
+    "host_game": ("\ue7fc", "\u2726"),
+    "host_star": ("\ue734", "\u2605"),
+    "host_bolt": ("\ue945", "\u26a1"),
     "folder": ("\ue8b7", "▸"),
     "folder_open": ("\ue838", "▾"),
     "page": ("\ue7c3", "·"),

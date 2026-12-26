@@ -28,6 +28,9 @@ def setUpModule():
         _root = ctk.CTk()
     except tk.TclError as exc:  # No display to draw on.
         raise unittest.SkipTest(f"no display: {exc}")
+    # Fonts are cached per interpreter; another module's window may have made
+    # them, and that window is gone.
+    theme._tk_font_cache.clear()
     _root.geometry("280x360-4000-4000")
     _root.update()
 

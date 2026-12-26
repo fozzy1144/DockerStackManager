@@ -245,6 +245,20 @@ def tk_font(widget: tk.Misc, role: str = "body") -> tkfont.Font:
 
 #: name -> (codepoint in the system icon font, glyph to use without one)
 _ICONS = {
+    "folder": ("\ue8b7", "▸"),
+    "folder_open": ("\ue838", "▾"),
+    "page": ("\ue7c3", "·"),
+    "code": ("\ue943", "‹›"),
+    "picture": ("\ue8b9", "▣"),
+    "setting": ("\ue713", "⚙"),
+    "lock": ("\ue72e", "•"),
+    "refresh": ("\ue72c", "⟳"),
+    "up": ("\ue74a", "↑"),
+    "new_file": ("\ue8a5", "+"),
+    "upload": ("\ue898", "⇧"),
+    "terminal": ("\ue756", ">_"),
+    "add": ("\ue710", "+"),
+    "delete": ("\ue74d", "✕"),
     "expanded": ("", "▾"),
     "collapsed": ("", "▸"),
     "new_group": ("", "⊞"),

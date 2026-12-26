@@ -22,6 +22,7 @@ A desktop GUI for managing and updating Linux hosts and Docker Compose stacks ov
 - **Bulk operations** — check for updates or run a full system update across every host at once, several hosts in parallel; a switch on each host decides whether it takes part; each host's output is colour-coded in the activity log, matching a marker on its card
 - **Live log output** — stack pulls and package upgrades stream line by line as they happen, and can be saved to a file
 - **Compose editor** — edit a stack's compose file in place with YAML highlighting, live checks, an example library, a diff before saving, host-side validation, and an automatic timestamped backup
+- **Files and terminal** — a workspace on the connected host, laid out like an editor: a file explorer, tabbed editing with save over SFTP, and real terminals underneath, all on the session you already have
 - **Per-stack control** — container list with health and published ports, lifecycle buttons (up, restart, stop, pull, recreate, down), and log following per service
 - **Image update checks** — asks each image's registry whether a newer version exists, without downloading layers, and says "unknown" rather than guessing when it cannot tell
 - **Rollback** — every update records the image versions it replaced, so a bad pull can be undone
@@ -37,6 +38,10 @@ Hosts, stacks and live activity in one window, part-way through a fleet-wide upd
 The compose editor: YAML highlighting, the documented example library on the left, find and replace, and the checks panel calling out an unpinned tag and a missing restart policy.
 
 ![Compose editor](docs/Screenshot-editor.png)
+
+The **Files & terminal** view on a connected host: the explorer on the left, a file open in a tab, and a terminal on the same SSH session below.
+
+![Files and terminal](docs/Screenshot-workspace.png)
 
 > Hosts, addresses and stacks shown above are fictional; the addresses come from the IANA documentation ranges reserved for exactly this purpose.
 
@@ -221,6 +226,16 @@ Docker commands follow the same idea: if your user cannot reach the Docker socke
 | Rollback refuses | A recorded image is gone from the host — usually because `docker image prune` removed it, since a superseded image is untagged. |
 | Import found nothing | VS Code Remote-SSH reads `~/.ssh/config`; if your hosts live elsewhere, point `remote.SSH.configFile` at that file. |
 
+### Files and a terminal on the host
+
+Once connected, the **Stacks | Files & terminal** switch under the header swaps the stack list for a workspace on that host. Nothing logs in again: terminals are extra channels on the SSH session you already have, and files travel over its SFTP channel.
+
+- **Explorer** — starts in your home directory. Click a folder to open it, a file to edit it; type a path into the field above the tree (`~` works) to go elsewhere, or use the arrow to go up. The buttons above create a file or folder, upload from this computer, and refresh. Right-click for **Download**, **Rename**, **Delete**, **Copy path** and **Open terminal here**; `F2` renames and `Delete` deletes the selected item, and the arrow keys walk the tree.
+- **Editor** — files open in tabs; a dot marks one with unsaved changes. `Ctrl+S` saves, `Ctrl+F` finds and replaces, `Ctrl+W` closes the tab. A file keeps its line endings, owner and permissions, and a root-owned file is read and written with `sudo` the same way compose files are. Binary files and anything over 2 MB are offered as a download rather than opened. Disconnecting, switching hosts or quitting asks first if anything is unsaved.
+- **Terminal** — a full terminal (256 colours, `vim`, `htop`, `nano` and friends work) with scrollback. ``Ctrl+` `` jumps to it from anywhere; **+** opens another in its own tab. Select text to copy it — `Ctrl+C` copies while there is a selection and interrupts otherwise — and paste with `Ctrl+V`, `Shift+Insert` or a right-click. `Shift+PageUp`/`PageDown` scroll back. A tab closes itself when its shell exits.
+
+Creating, renaming and deleting retry with `sudo` when the host refuses for lack of permission. Deleting asks first, cannot be undone, and refuses outright to remove `/` or a top-level system directory.
+
 ## Architecture
 
 ```text
@@ -240,7 +255,9 @@ DockerStackManager/
 │   ├── compose.py           # Compose parsing, linting, diffing (no network)
 │   ├── snippets.py          # Documented example configurations
 │   ├── ssh_config.py        # OpenSSH config parser + import planning
-│   └── ssh_client.py        # SSH transport: connect, probe, run, stream, transfer
+│   ├── remote_files.py      # Remote paths, directory entries, file kinds (pure)
+│   ├── terminal.py          # Terminal emulator: the screen a shell's output paints
+│   └── ssh_client.py        # SSH transport: connect, probe, run, stream, transfer, shell, files
 ├── gui/
 │   ├── app.py               # Main window and action coordination
 │   ├── theme.py             # Design system: palette, type, widget recipes, window chrome
@@ -255,7 +272,10 @@ DockerStackManager/
 │   ├── code_editor.py       # YAML editor widget: gutter, highlighting, find
 │   ├── compose_editor.py    # Editor window: examples, checks, diff, save
 │   ├── stack_window.py      # Containers, actions, images, rollback, logs
-│   └── maintenance.py       # Disk usage and pruning
+│   ├── maintenance.py       # Disk usage and pruning
+│   ├── workspace.py         # Files & terminal view: explorer, editor tabs, terminals
+│   ├── file_tree.py         # Lazily loaded remote file tree, drawn on a canvas
+│   └── terminal_view.py     # Terminal widget over an SSH shell channel
 ├── tools/
 │   └── gen_compose_docs.py  # Regenerates docs/compose-reference.md
 └── tests/                   # stdlib unittest; no extra dependencies required

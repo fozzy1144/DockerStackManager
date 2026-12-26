@@ -21,6 +21,8 @@ import json
 import re
 import shlex
 import socket
+import stat
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -31,6 +33,7 @@ import paramiko
 
 from core.credentials import KNOWN_HOSTS_FILE, config_dir
 from core.distro import OSInfo, PackageManager
+from core.remote_files import RemoteEntry, basename, join, normalize, sort_entries
 from models.host import Container, DockerStack, ImageStatus
 
 LineSink = Callable[[str], None]
@@ -247,6 +250,8 @@ class SSHClient:
         self.key_path = key_path
 
         self._client: Optional[paramiko.SSHClient] = None
+        self._sftp: Optional[paramiko.SFTPClient] = None
+        self._sftp_lock = threading.Lock()
         self._compose_cmd: Optional[str] = None
         self._docker_sudo: Optional[bool] = None
         self._sudo_needs_password: Optional[bool] = None
@@ -338,6 +343,7 @@ class SSHClient:
 
     def disconnect(self) -> None:
         """Close the session. Safe to call more than once."""
+        self._sftp = None  # Its channel goes with the connection.
         if self._client is not None:
             self._client.close()
             self._client = None
@@ -1135,6 +1141,161 @@ class SSHClient:
         return False, result.stderr or f"could not write {path} (exit {result.exit_code})"
 
     # ──────────────────────────────────────────────────────────────────────────
+    # Interactive shell
+    # ──────────────────────────────────────────────────────────────────────────
+
+    def open_shell(
+        self, cols: int = 80, rows: int = 24
+    ) -> tuple[Optional[paramiko.Channel], str]:
+        """Start a login shell on a pseudo-terminal, on this connection.
+
+        Returns ``(channel, error_message)``. The caller reads and writes the
+        channel directly and closes it; it is one more channel on the session,
+        so it costs no second login and ends when the session does.
+        """
+        if self._client is None:
+            return None, "Not connected."
+        try:
+            channel = self._client.invoke_shell(
+                term="xterm-256color", width=max(2, cols), height=max(1, rows))
+            channel.settimeout(None)
+            return channel, ""
+        except (paramiko.SSHException, EOFError, OSError) as exc:
+            return None, str(exc) or exc.__class__.__name__
+
+    # ──────────────────────────────────────────────────────────────────────────
+    # File browsing
+    # ──────────────────────────────────────────────────────────────────────────
+
+    def _sftp_call(self, action):
+        """Run ``action(sftp)`` on the session's SFTP channel.
+
+        One channel is kept open and shared — a directory listing per click
+        should not each pay for opening one — so calls are serialised. Returns
+        ``(value, error_message)``; a channel that has gone stale is reopened
+        once before giving up.
+        """
+        if self._client is None:
+            return None, "Not connected."
+        with self._sftp_lock:
+            for attempt in (1, 2):
+                try:
+                    if self._sftp is None:
+                        self._sftp = self._client.open_sftp()
+                    return action(self._sftp), ""
+                except (paramiko.SSHException, EOFError, OSError) as exc:
+                    stale = isinstance(exc, (paramiko.SSHException, EOFError)) or (
+                        isinstance(exc, OSError) and exc.errno is None
+                        and not isinstance(exc, PermissionError))
+                    if stale and attempt == 1 and self._client is not None:
+                        self._sftp = None  # Socket closed under us: reopen and retry.
+                        continue
+                    return None, _file_error(exc)
+        return None, "Not connected."
+
+    def home_dir(self) -> str:
+        """The login's home directory, or ``/`` if the host will not say."""
+        path, _error = self._sftp_call(lambda sftp: sftp.normalize("."))
+        if not path:
+            path = self.run("pwd").stdout
+        return normalize(path) if path else "/"
+
+    def list_dir(self, path: str) -> tuple[Optional[list[RemoteEntry]], str]:
+        """The contents of a directory, folders first. ``(entries, error)``."""
+        def listing(sftp: paramiko.SFTPClient) -> list[RemoteEntry]:
+            entries = []
+            for attributes in sftp.listdir_attr(path):
+                mode = attributes.st_mode or 0
+                is_link = stat.S_ISLNK(mode)
+                is_dir = stat.S_ISDIR(mode)
+                if is_link:
+                    try:  # A link is whatever it points at; a broken one, a file.
+                        is_dir = stat.S_ISDIR(sftp.stat(join(path, attributes.filename)).st_mode or 0)
+                    except (OSError, paramiko.SSHException):
+                        is_dir = False
+                entries.append(RemoteEntry(
+                    name=attributes.filename, path=join(path, attributes.filename),
+                    is_dir=is_dir, is_link=is_link, size=attributes.st_size or 0,
+                    modified=float(attributes.st_mtime or 0),
+                ))
+            return sort_entries(entries)
+
+        return self._sftp_call(listing)
+
+    def is_dir(self, path: str) -> bool:
+        mode, _error = self._sftp_call(lambda sftp: sftp.stat(path).st_mode or 0)
+        return bool(mode) and stat.S_ISDIR(mode)
+
+    def read_file(self, path: str, limit: int) -> tuple[Optional[bytes], str]:
+        """A file's bytes, refusing anything over ``limit``. ``(data, error)``.
+
+        Falls back to ``cat``, then ``sudo cat``, when SFTP may not read it —
+        the same route :meth:`read_text` takes for a root-owned compose file.
+        """
+        def fetch(sftp: paramiko.SFTPClient) -> bytes:
+            size = sftp.stat(path).st_size or 0
+            if size > limit:
+                raise _TooLarge(size)
+            with sftp.file(path, "rb") as handle:
+                return handle.read(limit + 1)
+
+        data, error = self._sftp_call(fetch)
+        if data is not None:
+            return data, ""
+        if error.startswith("too large"):
+            return None, error
+        quoted = shlex.quote(path)
+        guard = f"test $(wc -c < {quoted}) -le {int(limit)} && cat {quoted}"
+        for sudo in (False, True):
+            result = self.run(guard, timeout=PROBE_TIMEOUT, sudo=sudo, raw=True)
+            if result.ok:
+                return result.stdout.encode("utf-8"), ""
+        return None, error
+
+    def make_dir(self, path: str) -> tuple[bool, str]:
+        return self._file_command(f"mkdir -- {shlex.quote(path)}")
+
+    def create_file(self, path: str) -> tuple[bool, str]:
+        """Create an empty file, refusing to touch one that is already there."""
+        quoted = shlex.quote(path)
+        return self._file_command(f"test ! -e {quoted} && : > {quoted}",
+                                  failure=f"{basename(path)} already exists.")
+
+    def rename(self, old: str, new: str) -> tuple[bool, str]:
+        """Rename or move, refusing to replace something already at ``new``."""
+        return self._file_command(
+            f"test ! -e {shlex.quote(new)} && mv -- {shlex.quote(old)} {shlex.quote(new)}",
+            failure=f"{basename(new)} already exists.")
+
+    def remove(self, path: str) -> tuple[bool, str]:
+        """Delete a file, or a folder and everything in it."""
+        path = normalize(path)
+        if path == "/" or path.count("/") < 2 and path in _PROTECTED:
+            return False, f"Refusing to delete {path}."
+        return self._file_command(f"rm -rf -- {shlex.quote(path)}")
+
+    def download(self, remote: str, local: str) -> tuple[bool, str]:
+        _value, error = self._sftp_call(lambda sftp: sftp.get(remote, local))
+        return not error, error
+
+    def upload(self, local: str, remote: str) -> tuple[bool, str]:
+        _value, error = self._sftp_call(lambda sftp: sftp.put(local, remote))
+        return not error, error
+
+    def _file_command(self, command: str, failure: str = "") -> tuple[bool, str]:
+        """Run a file operation, retrying as root if it was refused for lack of
+        permission — so files under ``/opt`` are as manageable as they are
+        editable. ``failure`` explains an exit with nothing on stderr."""
+        if self._client is None:
+            return False, "Not connected."
+        result = self.run(command, timeout=PROBE_TIMEOUT)
+        if not result.ok and "ermission denied" in result.stderr:
+            result = self.run(command, timeout=PROBE_TIMEOUT, sudo=True)
+        if result.ok:
+            return True, ""
+        return False, _first_line(result.stderr) or failure or f"exit {result.exit_code}"
+
+    # ──────────────────────────────────────────────────────────────────────────
     # Housekeeping
     # ──────────────────────────────────────────────────────────────────────────
 
@@ -1201,6 +1362,31 @@ class SSHClient:
             return ""
         prefix, needs_password = self._sudo_prefix()
         return "" if needs_password else prefix
+
+
+_PROTECTED = frozenset({
+    "/bin", "/boot", "/dev", "/etc", "/home", "/lib", "/lib64", "/opt", "/proc", "/root",
+    "/run", "/sbin", "/srv", "/sys", "/tmp", "/usr", "/var",
+})
+"""Top-level directories :meth:`SSHClient.remove` will not delete outright."""
+
+
+class _TooLarge(OSError):
+    def __init__(self, size: int):
+        super().__init__(f"too large ({size} bytes)")
+
+
+def _file_error(exc: Exception) -> str:
+    """A short reason for a failed file operation."""
+    if isinstance(exc, _TooLarge):
+        return str(exc)
+    if isinstance(exc, PermissionError):
+        return "Permission denied"
+    if isinstance(exc, FileNotFoundError):
+        return "No such file or directory"
+    text = str(exc)
+    # paramiko words an SFTP status as "[Errno 2] No such file".
+    return text.rpartition("] ")[2] or exc.__class__.__name__
 
 
 def _parent_dir(path: str) -> str:

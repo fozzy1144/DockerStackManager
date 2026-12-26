@@ -38,6 +38,7 @@ from gui.log_panel import LogPanel
 from gui.maintenance import MaintenanceWindow
 from gui.palette import Command, CommandPalette
 from gui.stack_window import StackWindow
+from gui.workspace import Workspace
 from models import groups as grouping
 from models.host import (
     UPDATES_FAILED,
@@ -119,10 +120,19 @@ class App(ctk.CTk):
 
         content = ctk.CTkFrame(self, fg_color="transparent", corner_radius=0)
         content.grid(row=0, column=2, sticky="nsew")
-        content.grid_rowconfigure(2, weight=1)
+        content.grid_rowconfigure(3, weight=1)
         content.grid_columnconfigure(0, weight=1)
 
         self._build_header(content)
+
+        # Which body is showing: the host's stacks, or its files and terminal.
+        self._view = "Stacks"
+        self._view_switch = ctk.CTkSegmentedButton(
+            content, values=list(_VIEWS), command=self._show_view, height=30,
+            font=theme.font("small_strong"),
+        )
+        self._view_switch.set(self._view)
+        self._view_switch.grid(row=1, column=0, sticky="w", padx=24, pady=(0, 10))
 
         # A hairline progress bar between header and body. It is always laid out
         # so the body never jumps; idle, it is painted in the background colour.
@@ -130,17 +140,23 @@ class App(ctk.CTk):
             content, mode="indeterminate", height=2, corner_radius=0,
             fg_color=theme.BG, progress_color=theme.BG,
         )
-        self._progress.grid(row=1, column=0, sticky="ew", padx=24)
+        self._progress.grid(row=2, column=0, sticky="ew", padx=24)
 
         split = ctk.CTkFrame(content, fg_color="transparent")
-        split.grid(row=2, column=0, sticky="nsew", padx=24, pady=(14, 24))
+        split.grid(row=3, column=0, sticky="nsew", padx=24, pady=(14, 24))
         split.grid_rowconfigure(0, weight=1)
         split.grid_columnconfigure((0, 1), weight=1, uniform="split")
+        self._split = split
 
         self._build_stack_panel(split)
 
         self._log = LogPanel(split, title="Activity")
         self._log.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+
+        # Shares the body's cell with the split; _show_view raises one of them.
+        self._workspace = Workspace(content, self._log.log)
+        self._workspace.grid(row=3, column=0, sticky="nsew", padx=24, pady=(14, 24))
+        self._workspace.grid_remove()
 
     def _build_sidebar(self) -> None:
         sidebar = ctk.CTkFrame(self, width=272, corner_radius=0, fg_color=theme.SIDEBAR)
@@ -356,6 +372,8 @@ class App(ctk.CTk):
             ("<Control-l>", lambda: self._log.clear()),
             ("<Control-k>", self._open_palette),
             ("<Control-p>", self._open_palette),
+            ("<Control-grave>", self._open_terminal),
+            ("<Control-asciitilde>", self._new_terminal),
         ):
             self.bind(sequence, lambda _event, h=handler: h())
 
@@ -419,6 +437,13 @@ class App(ctk.CTk):
             add(f"{verb} {host.display_name} in fleet-wide updates",
                 lambda h=host: self._set_included(h, not h.include_in_bulk),
                 host.address, "Host", keywords="toggle bulk all hosts exclude")
+        if connected:
+            add("Browse files", lambda: self._show_view(_WORKSPACE), active.display_name,
+                "Host", keywords="explorer editor sftp open edit workspace")
+            add("Open terminal", self._open_terminal, active.display_name, "Host",
+                "Ctrl `", keywords="shell ssh console bash command line")
+            add("New terminal", self._new_terminal, active.display_name, "Host",
+                keywords="shell another")
         add("Add host…", self._add_host, group="App", hint="Ctrl N", keywords="new")
         add("New group…", self._new_group, group="App", keywords="folder organise organize")
         add("Import hosts from SSH config…", self._import_from_ssh_config, group="App",
@@ -625,6 +650,8 @@ class App(ctk.CTk):
             return
         was_active = host is self._active
         if was_active:
+            if not self._workspace.confirm_discard("remove this host"):
+                return
             self._disconnect()
             self._active = None
 
@@ -714,6 +741,40 @@ class App(ctk.CTk):
     # Selection and connection
     # ──────────────────────────────────────────────────────────────────────────
 
+    # ──────────────────────────────────────────────────────────────────────────
+    # Views
+    # ──────────────────────────────────────────────────────────────────────────
+
+    def _show_view(self, name: str) -> None:
+        """Switch the body between the stacks and the files-and-terminal view."""
+        if name not in _VIEWS:
+            return
+        self._view = name
+        self._view_switch.set(name)
+        if name == _WORKSPACE:
+            self._split.grid_remove()
+            self._workspace.grid()
+            self._workspace.shown()
+        else:
+            self._workspace.hidden()
+            self._workspace.grid_remove()
+            self._split.grid()
+
+    def _open_terminal(self) -> None:
+        """Ctrl+`: show the workspace with the keyboard in its terminal."""
+        if not self._connected():
+            self._require_connection()
+            return
+        self._show_view(_WORKSPACE)
+        self._workspace.focus_terminal()
+
+    def _new_terminal(self) -> None:
+        if not self._connected():
+            self._require_connection()
+            return
+        self._show_view(_WORKSPACE)
+        self._workspace.new_terminal()
+
     def _select_host(self, host: Host) -> None:
         if host is self._active:
             return
@@ -725,6 +786,8 @@ class App(ctk.CTk):
                 f"switching to {host.display_name}.",
                 "warn",
             )
+            return
+        if not self._workspace.confirm_discard("switch hosts"):
             return
         self._disconnect()
         self._active = host
@@ -897,6 +960,8 @@ class App(ctk.CTk):
         if self._connecting:
             self._cancel_connect()
         elif self._connected():
+            if not self._workspace.confirm_discard("disconnect"):
+                return
             name = self._active.display_name
             self._disconnect()
             self._log.log(f"Disconnected from {name}.")
@@ -980,6 +1045,7 @@ class App(ctk.CTk):
         self._btn_sys_update.configure(state="normal")
         self._btn_maintenance.configure(state="normal")
         self._update_selection_label()
+        self._workspace.attach(ssh, host.display_name)
         theme.run_in_thread(lambda: self._ensure_os_info(host, ssh))
 
     def _disconnect(self) -> None:
@@ -989,6 +1055,7 @@ class App(ctk.CTk):
         self._connecting = False
         # Secondary windows hold this session; they are useless once it closes.
         self._close_windows()
+        self._workspace.detach()
         if self._ssh is not None:
             self._ssh.disconnect()
             self._ssh = None
@@ -1618,6 +1685,8 @@ class App(ctk.CTk):
         settings.save(data)
 
     def _on_close(self) -> None:
+        if not self._workspace.confirm_discard("quit"):
+            return
         self._save_window_state()
         self._disconnect()
         try:
@@ -1629,6 +1698,10 @@ class App(ctk.CTk):
         except OSError:
             pass  # Nothing useful to show; the window is already closing.
         self.destroy()
+
+
+_WORKSPACE = "Files & terminal"
+_VIEWS = ("Stacks", _WORKSPACE)
 
 
 def _read_hosts() -> tuple[list[Host], int]:

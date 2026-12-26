@@ -62,9 +62,12 @@ class CodeEditor(ctk.CTkFrame):
     """Editable YAML view with a line-number gutter and live highlighting."""
 
     def __init__(self, parent, on_change: Optional[Callable[[], None]] = None, **kwargs):
-        super().__init__(parent, fg_color=BG, corner_radius=10, border_width=1,
-                         border_color=theme.BORDER, **kwargs)
+        options = dict(fg_color=BG, corner_radius=10, border_width=1,
+                       border_color=theme.BORDER)
+        options.update(kwargs)
+        super().__init__(parent, **options)
         self._on_change = on_change
+        self._syntax = True
         self._highlight_job: Optional[str] = None
         self._highlighted: Optional[str] = None
         """Buffer contents as of the last re-tag, so an unchanged one is skipped."""
@@ -330,10 +333,20 @@ class CodeEditor(ctk.CTkFrame):
 
         for name in SYNTAX_COLORS:
             self.text.tag_remove(name, "1.0", "end")
+        if not self._syntax:
+            return
 
         for number, line in enumerate(content.split("\n"), start=1):
             if line.strip():
                 self._highlight_line(number, line)
+
+    def set_syntax(self, enabled: bool) -> None:
+        """Turn highlighting on or off. The patterns are YAML's, which also suit
+        anything else with ``key: value`` lines and ``#`` comments; for other
+        files, plain text is better than colours that mean nothing."""
+        self._syntax = enabled
+        self._highlighted = None
+        self._schedule_highlight()
 
     def _highlight_line(self, number: int, line: str) -> None:
         code, comment_at = _split_comment(line)

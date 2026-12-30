@@ -26,6 +26,7 @@ from gui import maintenance, stack_window, theme
 from gui.app import _host_colors, _source_label
 from gui.host_list import _update_summary, os_badge_color
 from gui.import_dialog import summarize
+from models.groups import Group
 from models.host import UPDATES_FAILED, UPDATES_UNKNOWN, Host
 
 
@@ -246,6 +247,21 @@ class TestBulkIdentity(unittest.TestCase):
         self.assertEqual(colors[id(hosts[1])], "#123456")
         self.assertEqual(colors[id(hosts[0])], theme.host_color(0))
         self.assertEqual(colors[id(hosts[2])], theme.host_color(2))
+
+    def test_a_host_in_a_coloured_group_takes_the_groups_colour(self):
+        hosts = [_host(label="a", group="Prod"), _host(label="b", group="Prod", color="#123456"),
+                 _host(label="c")]
+        colors = _host_colors(hosts, [Group("Prod", color="#6FA8FF")])
+        self.assertEqual(colors[id(hosts[0])], "#6FA8FF")
+        self.assertEqual(colors[id(hosts[1])], "#123456")
+        self.assertEqual(colors[id(hosts[2])], theme.host_color(2))
+
+    def test_every_group_icon_has_a_glyph_and_unknown_names_fall_back(self):
+        glyphs = [theme.group_icon(name) for name in theme.GROUP_ICONS]
+        self.assertTrue(all(glyphs))
+        self.assertEqual(len(set(theme.GROUP_ICONS)), len(theme.GROUP_ICONS))
+        self.assertEqual(theme.group_icon(""), glyphs[0])
+        self.assertEqual(theme.group_icon("from-a-newer-version"), glyphs[0])
 
     def test_every_host_icon_has_a_glyph_and_unknown_names_fall_back(self):
         glyphs = [theme.host_icon(name) for name in theme.HOST_ICONS]

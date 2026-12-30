@@ -28,6 +28,7 @@ def setUpModule():
         raise unittest.SkipTest(f"no display: {exc}")
     # Fonts are cached per interpreter; another module's window may have made
     # them, and that window is gone.
+    theme._font_cache.clear()
     theme._tk_font_cache.clear()
     _root.geometry("1000x700-4000-4000")
     _root.update()

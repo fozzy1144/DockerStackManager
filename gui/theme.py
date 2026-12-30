@@ -148,6 +148,21 @@ def host_icon(name: str) -> str:
     return icon("host_" + (name if name in HOST_ICONS else HOST_ICONS[0]))
 
 
+#: Icons a group can be given. Groups are places and purposes more than
+#: machines, so the set leans that way; the first is the default.
+GROUP_ICONS = (
+    "folder", "work", "home", "people", "shop", "education", "flag", "tag", "office",
+    "cloud", "globe", "server", "container", "network", "shield", "media", "game", "star",
+)
+
+
+def group_icon(name: str) -> str:
+    """The glyph for a group's icon; an unknown name draws the default."""
+    if name not in GROUP_ICONS:
+        name = GROUP_ICONS[0]
+    return icon(("host_" if name in HOST_ICONS else "group_") + name)
+
+
 def host_color(index: int) -> str:
     """The identity colour for the ``index``-th host, cycling past the palette's end."""
     return HOST_COLORS[index % len(HOST_COLORS)]
@@ -277,6 +292,14 @@ _ICONS = {
     "host_game": ("\ue7fc", "\u2726"),
     "host_star": ("\ue734", "\u2605"),
     "host_bolt": ("\ue945", "\u26a1"),
+    "group_folder": ("\ue8b7", "\u25a2"),
+    "group_work": ("\ue821", "\u25a3"),
+    "group_people": ("\ue716", "\u263a"),
+    "group_shop": ("\ue719", "\u25a5"),
+    "group_education": ("\ue7be", "\u25b3"),
+    "group_flag": ("\ue7c1", "\u2691"),
+    "group_tag": ("\ue8ec", "\u25c7"),
+    "group_office": ("\uec06", "\u25a6"),
     "folder": ("\ue8b7", "▸"),
     "folder_open": ("\ue838", "▾"),
     "page": ("\ue7c3", "·"),

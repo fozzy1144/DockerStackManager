@@ -223,12 +223,12 @@ class Host:
         host.include_in_bulk = bool(host.include_in_bulk)
         host.group = host.group if isinstance(host.group, str) else ""
         host.icon = host.icon if isinstance(host.icon, str) else ""
-        host.color = host.color if _is_color(host.color) else ""
+        host.color = host.color if is_color(host.color) else ""
         host.stacks = _load_stacks(data.get("stacks"))
         return host
 
 
-def _is_color(value: object) -> bool:
+def is_color(value: object) -> bool:
     """Whether ``value`` is a ``#rrggbb`` colour — anything else in the file
     would reach Tk as a colour name and stop the host list drawing."""
     return (isinstance(value, str) and len(value) == 7 and value[0] == "#"

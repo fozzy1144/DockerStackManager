@@ -43,6 +43,28 @@ class TestLoading(unittest.TestCase):
         saved = groups.dump([Group("A", True), Group("B")])
         self.assertEqual(groups.load(saved), [Group("A", True), Group("B")])
 
+    def test_a_look_round_trips_and_is_written_only_where_chosen(self):
+        saved = groups.dump([Group("A", icon="work", color="#6FA8FF"), Group("B")])
+        self.assertEqual(saved[0], {"name": "A", "collapsed": False,
+                                    "icon": "work", "color": "#6FA8FF"})
+        self.assertEqual(saved[1], {"name": "B", "collapsed": False})
+        self.assertEqual(groups.load(saved), [Group("A", False, "work", "#6FA8FF"), Group("B")])
+
+    def test_an_unusable_look_is_dropped_and_the_group_kept(self):
+        for bad in ("blue", "#12345", "#GGGGGG", 7, None):
+            loaded = groups.load([{"name": "A", "color": bad, "icon": 3}])
+            self.assertEqual(loaded, [Group("A")])
+
+    def test_a_host_takes_its_groups_colour_unless_it_has_its_own(self):
+        existing = [Group("Prod", color="#6FA8FF"), Group("Lab")]
+        self.assertEqual(groups.color_of(_host("a", "Prod"), existing), "#6FA8FF")
+        own = _host("b", "Prod")
+        own.color = "#123456"
+        self.assertEqual(groups.color_of(own, existing), "#123456")
+        self.assertEqual(groups.color_of(_host("c", "Lab"), existing), "")
+        self.assertEqual(groups.color_of(_host("d"), existing), "")
+        self.assertEqual(groups.color_of(_host("e", "Gone"), existing), "")
+
     def test_unusable_settings_are_ignored(self):
         self.assertEqual(groups.load(None), [])
         self.assertEqual(groups.load({"name": "A"}), [])

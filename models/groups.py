@@ -14,7 +14,7 @@ list on disk, the sidebar and a fleet-wide run all agree.
 from dataclasses import dataclass
 from typing import Optional
 
-from models.host import Host
+from models.host import Host, is_color
 
 MAX_NAME = 40
 
@@ -23,6 +23,10 @@ MAX_NAME = 40
 class Group:
     name: str
     collapsed: bool = False
+    icon: str = ""
+    """Name of the icon on the group's header; empty for the default."""
+    color: str = ""
+    """``#rrggbb`` for the header, and for member hosts with no colour of their own."""
 
 
 def clean_name(name: object) -> str:
@@ -62,12 +66,32 @@ def load(raw: object) -> list[Group]:
             continue
         name = clean_name(entry.get("name"))
         if name and find(groups, name) is None:
-            groups.append(Group(name, bool(entry.get("collapsed"))))
+            icon, color = entry.get("icon"), entry.get("color")
+            groups.append(Group(name, bool(entry.get("collapsed")),
+                                icon if isinstance(icon, str) else "",
+                                color if is_color(color) else ""))
     return groups
 
 
 def dump(groups: list[Group]) -> list[dict]:
-    return [{"name": group.name, "collapsed": group.collapsed} for group in groups]
+    """Groups as saved; a look is written only where one was chosen."""
+    saved = []
+    for group in groups:
+        entry: dict = {"name": group.name, "collapsed": group.collapsed}
+        if group.icon:
+            entry["icon"] = group.icon
+        if group.color:
+            entry["color"] = group.color
+        saved.append(entry)
+    return saved
+
+
+def color_of(host: Host, groups: list[Group]) -> str:
+    """The colour ``host`` is shown in: its own, else its group's, else ``""``."""
+    if host.color:
+        return host.color
+    group = find(groups, host.group)
+    return group.color if group else ""
 
 
 def arrange(hosts: list[Host], groups: list[Group]) -> None:

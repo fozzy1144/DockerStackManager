@@ -10,7 +10,7 @@ A desktop GUI for managing and updating Linux hosts and Docker Compose stacks ov
 
 - **Multi-host management** — add as many Linux hosts as you need; switch between them with one click, or double-click to connect
 - **Device groups** — file hosts under named, collapsible groups and drag hosts and groups into the order you want
-- **A look of its own for each host** — give a host an icon and a colour; the colour also marks its lines in a bulk run's log
+- **A look of its own for each host and group** — give a host or a group an icon and a colour; hosts take their group's colour unless they have their own, and the colour also marks a host's lines in a bulk run's log
 - **Import from your SSH config** — pulls in the same hosts VS Code Remote-SSH uses, including key paths, so a machine you already reach from the editor is one click from being managed here
 - **Secure credentials** — passwords stored in the OS credential manager (Windows Credential Manager); never written to disk in plaintext
 - **SSH key support** — connect with a private key file instead of (or alongside) a password
@@ -111,7 +111,7 @@ Attaching a key does not disable password authentication: both are offered, so a
 
 Or skip straight to **Check for updates** / **Update all hosts** in the sidebar to work across every host at once. The switch on each host card decides whether it takes part — turn one off to leave, say, a production box out of a blanket upgrade. The choice is saved, and the sidebar shows how many hosts are included.
 
-To organise the sidebar, click the folder button beside **Hosts** (or right-click the list) to create a group, then drag hosts onto it. Drag a host between two others to reorder it, onto a group's header to file it there, or to the very top of the list to take it out of its group; drag a group by its header to move it with everything in it. Click a header to collapse or expand the group, and right-click it to rename or delete it — deleting a group keeps its hosts, ungrouped. **Move to group** in a host's right-click menu does the same without dragging, and `Esc` abandons a drag. The order of the sidebar is also the order fleet-wide runs work through.
+To organise the sidebar, click the folder button beside **Hosts** (or right-click the list) to create a group, then drag hosts onto it. Drag a host between two others to reorder it, onto a group's header to file it there, or to the very top of the list to take it out of its group; drag a group by its header to move it with everything in it. Click a header to collapse or expand the group, and right-click it to edit or delete it — **Edit group** changes its name, icon and colour, and deleting a group keeps its hosts, ungrouped. Hosts in a coloured group wear that colour unless they have been given one of their own. **Move to group** in a host's right-click menu does the same without dragging, and `Esc` abandons a drag. The order of the sidebar is also the order fleet-wide runs work through.
 
 Press `Ctrl+K` (or click the search field) for the command palette: type part of a host, stack or action — `upd med`, `clean` — and press Enter.
 
@@ -268,6 +268,8 @@ DockerStackManager/
 │   ├── settings.py          # Remembered window state
 │   ├── host_list.py         # Sidebar host cards and bulk-update switches, drawn on one canvas
 │   ├── host_dialog.py       # Add/Edit host dialog
+│   ├── group_dialog.py      # New/Edit group dialog: name, icon and colour
+│   ├── look_picker.py       # Icon and colour pickers shared by both dialogs
 │   ├── import_dialog.py     # Pick hosts to import from the SSH config
 │   ├── log_panel.py         # Batched, thread-safe output log with level filter
 │   ├── code_editor.py       # YAML editor widget: gutter, highlighting, find

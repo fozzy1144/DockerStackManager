@@ -30,6 +30,7 @@ def setUpModule():
         raise unittest.SkipTest(f"no display: {exc}")
     # Fonts are cached per interpreter; another module's window may have made
     # them, and that window is gone.
+    theme._font_cache.clear()
     theme._tk_font_cache.clear()
     _root.geometry("280x360-4000-4000")
     _root.update()
@@ -319,6 +320,36 @@ class TestGroups(HostListCase):
         self.list._on_release(point)
         self.assertFalse(self.groups[0].collapsed)
         self.assertEqual(len(self.list._cards), 5)
+
+    def fills(self, kind: str = "text") -> list[str]:
+        """The colour of every item of one kind on the canvas."""
+        return [self.list.itemcget(item, "fill") for item in self.list.find_all()
+                if self.list.type(item) == kind]
+
+    def test_a_group_wears_its_icon_and_colour(self):
+        self.assertNotIn("#6fa8ff", [fill.lower() for fill in self.fills()])
+        self.groups[0].icon, self.groups[0].color = "work", "#6FA8FF"
+        self.list.refresh()
+        texts = [self.list.itemcget(item, "text") for item in self.list.find_all()
+                 if self.list.type(item) == "text"]
+        self.assertIn(theme.group_icon("work"), texts)
+        # The header's icon and count, and the icon of each of its two hosts.
+        self.assertEqual([fill.lower() for fill in self.fills()].count("#6fa8ff"), 4)
+
+    def test_a_host_with_its_own_colour_keeps_it_in_a_coloured_group(self):
+        self.groups[0].color = "#6FA8FF"
+        self.hosts[2].color = "#E58CFF"
+        self.list.refresh()
+        fills = [fill.lower() for fill in self.fills()]
+        self.assertEqual(fills.count("#6fa8ff"), 3)
+        self.assertEqual(fills.count("#e58cff"), 1)
+
+    def test_editing_a_group_is_offered_from_its_menu(self):
+        labels = [item[0] for item in self.list._group_menu(self.groups[0]) if item]
+        self.assertIn("Edit group…", labels)
+        edit = dict(item for item in self.list._group_menu(self.groups[0]) if item)["Edit group…"]
+        edit()
+        self.assertEqual(self.calls, [("group", "edit", "Prod", None)])
 
     def test_a_header_is_not_a_card(self):
         self.assertEqual(self.list._locate(*self.on_header("Lab")), (None, ""))

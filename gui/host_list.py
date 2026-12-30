@@ -26,7 +26,7 @@ from typing import Callable, Optional
 
 from core import distro
 from gui import theme
-from models.groups import Group
+from models.groups import Group, color_of
 from models.host import UPDATES_FAILED, UPDATES_UNKNOWN, Host
 
 HostAction = Callable[[Host], None]
@@ -35,7 +35,7 @@ MoveHost = Callable[[Host, str, Optional[Host]], None]
 MoveGroup = Callable[[str, Optional[str]], None]
 """(group name, the group it goes ahead of or None for last)"""
 GroupAction = Callable[[str, str, Optional[Host]], None]
-"""(``new`` | ``rename`` | ``delete`` | ``toggled``, group name, host to file under a new group)"""
+"""(``new`` | ``edit`` | ``delete`` | ``toggled``, group name, host to file under a new group)"""
 
 _HOVER = theme.tint(theme.SURFACE_3, 0.6, theme.SIDEBAR)
 _GHOST = theme.tint(theme.ACCENT, 0.30, theme.SURFACE_3)
@@ -47,7 +47,6 @@ _GUTTER = 8
 _GAP = 4
 _RADIUS = 10
 _PAD = 9
-_TEXT_X = 33
 _CARD_TEXT_X = 52
 _TILE = 28
 _DOT = 7
@@ -58,7 +57,7 @@ _THUMB = 4
 _THUMB_MIN = 32
 _FADE = 18
 """Depth of the soft edge where cards scroll out of view."""
-_HEADER = 28
+_HEADER = 30
 _HEADER_GAP = 6
 """Extra space above a group header, setting it off from what came before."""
 _DRAG_SLOP = 6
@@ -399,12 +398,13 @@ class HostList(tk.Canvas):
         tile = px(_TILE)
         tile_x = px(13)
         tile_y = top + px(_PAD) + max(0, (name_h + row_h - tile) // 2)
+        color = color_of(host, self._groups)
         self.create_image(tile_x, tile_y, anchor="nw", image=theme.shape_image(
-            self, tile, tile, px(8), host.color or theme.TEXT_2,
-            alpha=0.22 if host.color else 0.09))
+            self, tile, tile, px(8), color or theme.TEXT_2,
+            alpha=0.22 if color else 0.09))
         self.create_text(tile_x + tile // 2, tile_y + tile // 2,
                          font=theme.icon_font(self, 12), text=theme.host_icon(host.icon),
-                         fill=host.color or theme.TEXT_2)
+                         fill=color or theme.TEXT_2)
 
         # The status dot rides the icon's corner, ringed in the card's colour.
         dot = px(_DOT)
@@ -478,7 +478,9 @@ class HostList(tk.Canvas):
         return card
 
     def _draw_header(self, group: Group, count: int, top: int, width: int) -> _Header:
-        """A group's header: chevron, name, and how many hosts it holds."""
+        """A group's header: chevron, its icon, its name, and how many hosts it
+        holds. The icon sits over the hosts' icons below and the name over their
+        names, so a group reads as the head of its own column."""
         px = self._px
         right = width - px(_GUTTER)
         height = px(_HEADER)
@@ -489,23 +491,40 @@ class HostList(tk.Canvas):
             image=theme.shape_image(self, right, height, px(7), _HOVER),
         )
         self.create_text(
-            px(16) + px(_DOT) // 2, middle, font=theme.icon_font(self, 8), fill=theme.TEXT_3,
+            px(8), middle, font=theme.icon_font(self, 7), fill=theme.TEXT_3,
             text=theme.icon("collapsed" if group.collapsed else "expanded"),
         )
-        caption = theme.tk_font(self, "caption")
-        self.create_text(right - px(12), middle, anchor="e", font=caption,
-                         fill=theme.TEXT_3, text=str(count))
-        limit = right - px(12) - caption.measure(str(count)) - px(10) - px(_TEXT_X)
         self.create_text(
-            px(_TEXT_X), middle, anchor="w", font=theme.tk_font(self, "small_strong"),
-            fill=theme.TEXT_2, text=self._ellipsize(group.name, "small_strong", limit),
+            px(13) + px(_TILE) // 2, middle, font=theme.icon_font(self, 11),
+            fill=group.color or theme.TEXT_3, text=theme.group_icon(group.icon),
+        )
+        caption = theme.tk_font(self, "caption")
+        label = str(count)
+        if group.color:
+            # The count on a wash of the group's colour.
+            pill_w = max(px(22), caption.measure(label) + px(12))
+            pill_h = px(16)
+            left = right - px(8) - pill_w
+            self.create_image(left, middle - pill_h // 2, anchor="nw", image=theme.shape_image(
+                self, pill_w, pill_h, pill_h / 2, group.color, alpha=0.16))
+            self.create_text(left + pill_w // 2, middle, font=caption, fill=group.color,
+                             text=label)
+        else:
+            left = right - px(12) - caption.measure(label)
+            self.create_text(right - px(12), middle, anchor="e", font=caption,
+                             fill=theme.TEXT_3, text=label)
+        text_x = px(_CARD_TEXT_X)
+        self.create_text(
+            text_x, middle, anchor="w", font=theme.tk_font(self, "small_strong"),
+            fill=theme.TEXT_2,
+            text=self._ellipsize(group.name, "small_strong", left - px(8) - text_x),
         )
         return header
 
     def _draw_group_hint(self, top: int) -> int:
         """What an open group with no hosts shows. Returns its bottom edge."""
         height = self._px(theme.line_height("caption")) + self._px(6)
-        self.create_text(self._px(_TEXT_X), top + height // 2, anchor="w",
+        self.create_text(self._px(_CARD_TEXT_X), top + height // 2, anchor="w",
                          font=theme.tk_font(self, "caption"), fill=theme.TEXT_3,
                          text="Drag a host here")
         return top + height + self._px(_GAP)
@@ -853,7 +872,7 @@ class HostList(tk.Canvas):
                         lambda: self._toggle_group(group))]
         if self._on_group is not None:
             items += [
-                ("Rename…", lambda: self._group_action("rename", name)),
+                ("Edit group…", lambda: self._group_action("edit", name)),
                 None,
                 ("New group…", lambda: self._group_action("new")),
                 None,

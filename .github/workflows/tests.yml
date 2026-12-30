@@ -82,7 +82,7 @@ jobs:
 
       - name: Import the GUI modules
         run: |
-          python -c "import gui.app, gui.compose_editor, gui.stack_window, gui.maintenance, gui.import_dialog, gui.host_dialog, gui.host_list, gui.log_panel, gui.code_editor, gui.theme, gui.dialogs, gui.palette, gui.settings, gui.workspace, gui.file_tree, gui.terminal_view, gui.tab_strip"
+          python -c "import gui.app, gui.compose_editor, gui.stack_window, gui.maintenance, gui.import_dialog, gui.host_dialog, gui.host_list, gui.log_panel, gui.code_editor, gui.theme, gui.dialogs, gui.palette, gui.settings, gui.workspace, gui.file_tree, gui.terminal_view, gui.tab_strip, gui.look_picker, gui.group_dialog"
 
   build:
     # The spec file's hidden imports and collected data cannot be checked by

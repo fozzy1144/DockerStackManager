@@ -28,7 +28,7 @@ from core.credentials import (
     save_password,
 )
 from core.ssh_client import SSHClient
-from gui import dialogs, settings, theme
+from gui import dialogs, group_dialog, settings, theme
 from gui.compose_editor import ComposeEditor
 from gui.host_dialog import HostDialog
 from gui.host_list import HostList, os_badge_color
@@ -523,10 +523,11 @@ class App(ctk.CTk):
         if host is None:
             self._host_tile.pack_forget()
         else:
-            color = host.color or theme.TEXT_2
+            own = grouping.color_of(host, self._groups)
+            color = own or theme.TEXT_2
             self._host_tile.configure(
                 text=theme.host_icon(host.icon), text_color=color,
-                fg_color=theme.tint(color, 0.22 if host.color else 0.09, theme.BG))
+                fg_color=theme.tint(color, 0.22 if own else 0.09, theme.BG))
             self._host_tile.pack(side="left", padx=(0, 12), before=self._host_title)
             room -= round(44 * theme.widget_scale(self))
         if room <= 1:  # Not laid out yet; <Configure> comes back with a size.
@@ -878,8 +879,8 @@ class App(ctk.CTk):
             self._save_groups()  # The list has already redrawn itself.
         elif action == "new":
             self._new_group(host)
-        elif action == "rename":
-            self._rename_group(name)
+        elif action == "edit":
+            self._edit_group(name)
         elif action == "delete":
             self._delete_group(name)
 
@@ -889,30 +890,36 @@ class App(ctk.CTk):
             return
         about = (f"{host.display_name} will be moved into it." if host is not None
                  else "Drag hosts onto it, or right-click a host and choose Move to group.")
-        name = dialogs.asktext(
-            "New group", about, parent=self, confirm="Create group",
-            placeholder="Production, Home lab, Client name…",
+        chosen = group_dialog.ask(
+            self, about=about, members=1 if host is not None else 0,
             validate=lambda text: grouping.name_error(self._groups, text),
         )
-        if not name:
+        if not chosen:
             return
-        group = grouping.add(self._groups, name)
+        group = grouping.add(self._groups, chosen["name"])
+        group.icon, group.color = chosen["icon"], chosen["color"]
         if host is not None and host in self._hosts:
             grouping.move_host(self._hosts, self._groups, host, group.name)
         self._groups_changed()
         self._log.log(f"Created group {group.name}.")
 
-    def _rename_group(self, name: str) -> None:
+    def _edit_group(self, name: str) -> None:
+        """Change a group's name, icon or colour."""
         group = grouping.find(self._groups, name)
         if group is None or not self._may_reorganize():
             return
-        new = dialogs.asktext(
-            "Rename group", f"A new name for {group.name}.", parent=self,
-            initial=group.name, confirm="Rename",
+        chosen = group_dialog.ask(
+            self, group=group, members=len(grouping.members(self._hosts, group.name)),
             validate=lambda text: grouping.name_error(self._groups, text, group.name),
         )
-        if new and grouping.rename(self._hosts, self._groups, group.name, new):
+        if not chosen:
+            return
+        look = (chosen["icon"], chosen["color"])
+        renamed = grouping.rename(self._hosts, self._groups, group.name, chosen["name"])
+        if renamed or look != (group.icon, group.color):
+            group.icon, group.color = look
             self._groups_changed()
+            self._fit_header_soon()  # The selected host may wear the group's colour.
 
     def _delete_group(self, name: str) -> None:
         group = grouping.find(self._groups, name)
@@ -1552,7 +1559,7 @@ class App(ctk.CTk):
         # Several hosts report at once and their lines interleave. Each gets an
         # identity colour — on its name in the log and on its dot in the sidebar
         # — and the names are padded to one width so the messages line up.
-        colors = _host_colors(self._hosts)
+        colors = _host_colors(self._hosts, self._groups)
         column = min(_SOURCE_COLUMN_MAX, max(len(host.display_name) for host in hosts))
         for host in hosts:
             self._host_list.mark(host, colors[id(host)], working=True)
@@ -1756,14 +1763,15 @@ _SOURCE_COLUMN_MAX = 16
 """Widest the log's host-name column grows; longer names are cut to fit it."""
 
 
-def _host_colors(hosts: list[Host]) -> dict[int, str]:
+def _host_colors(hosts: list[Host], groups=()) -> dict[int, str]:
     """An identity colour per host, keyed by ``id``.
 
     Assigned by position in the full list rather than among the hosts taking
     part, so a host keeps its colour from one bulk run to the next whichever of
-    its neighbours are switched off. A host given a colour of its own keeps that.
+    its neighbours are switched off. A host given a colour of its own keeps
+    that, and one in a coloured group takes the group's.
     """
-    return {id(host): host.color or theme.host_color(index)
+    return {id(host): grouping.color_of(host, list(groups)) or theme.host_color(index)
             for index, host in enumerate(hosts)}
 
 
